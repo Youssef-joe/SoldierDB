@@ -147,10 +147,18 @@ fn repl(db: &Database) -> io::Result<()> {
 }
 
 fn show_banner() {
-    for frame in ["·", "··", "···"] {
-        print!("\r\x1b[36mStarting SoldierDB {frame}\x1b[0m");
+    let steps = [
+        "initializing pager",
+        "loading B-tree",
+        "arming SQL layer",
+        "mission ready",
+    ];
+    for (index, step) in steps.iter().enumerate() {
+        let filled = (index + 1) * 18 / steps.len();
+        let bar = format!("{}{}", "█".repeat(filled), "·".repeat(18 - filled));
+        print!("\r\x1b[2K\x1b[33m[{bar}]\x1b[0m {step}");
         let _ = io::stdout().flush();
-        std::thread::sleep(std::time::Duration::from_millis(70));
+        std::thread::sleep(std::time::Duration::from_millis(90));
     }
     print!("\r\x1b[2K");
     println!("\x1b[1;33m        .--------.        \x1b[0m");
@@ -159,7 +167,8 @@ fn show_banner() {
     println!("\x1b[1;33m      |  |DB  |    |      \x1b[0m");
     println!("\x1b[1;33m       \\  `--'   /       \x1b[0m");
     println!("\x1b[1;33m        '--------'        \x1b[0m");
-    println!("\x1b[1;36m  SoldierDB\x1b[0m · mission-ready embedded database");
+    println!("\x1b[1;36m  S O L D I E R D B\x1b[0m");
+    println!("\x1b[2m  mission-ready embedded database\x1b[0m");
     println!("Type \x1b[33m\\help\x1b[0m for shortcuts, \x1b[33m\\about\x1b[0m for identity, \x1b[33m\\q\x1b[0m to quit.");
 }
 
@@ -277,7 +286,7 @@ fn handle_meta_command(db: &Database, command: &str) -> Result<Option<bool>, Str
             println!("Vector search example:\n  CREATE TABLE docs (id INTEGER PRIMARY KEY, embedding VECTOR(3));\n  SELECT id FROM docs ORDER BY cosine_distance(embedding, VECTOR(1, 0, 0)) LIMIT 10;");
             Ok(Some(false))
         }
-        "\\about" => {
+        "\\about" | "about" => {
             println!("SoldierDB — mission-ready embedded database");
             println!("Identity: disciplined storage, dependable queries, ready for deployment.");
             Ok(Some(false))

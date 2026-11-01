@@ -119,19 +119,22 @@ func repl(engine *sql.Engine) error {
 }
 
 func showBanner() {
-	frames := []string{"·", "··", "···"}
-	for _, frame := range frames {
-		fmt.Printf("\r\033[36mStarting SoldierDB %s\033[0m", frame)
-		time.Sleep(70 * time.Millisecond)
+	steps := []string{"initializing pager", "loading B-tree", "arming SQL layer", "mission ready"}
+	for i, step := range steps {
+		filled := (i + 1) * 18 / len(steps)
+		bar := strings.Repeat("█", filled) + strings.Repeat("·", 18-filled)
+		fmt.Printf("\r\033[2K\033[33m[%s]\033[0m %s", bar, step)
+		time.Sleep(90 * time.Millisecond)
 	}
 	fmt.Print("\r\033[2K")
-	fmt.Println("\033[1;33m        .--------.        ")
-	fmt.Println("\033[1;33m       /  SOLDIER  \\")
-	fmt.Println("\033[1;33m      |  .----.    |      ")
-	fmt.Println("\033[1;33m      |  |DB  |    |      ")
-	fmt.Println("\033[1;33m       \\  `--'   /       ")
+	fmt.Println("\033[1;33m        .--------.        \033[0m")
+	fmt.Println("\033[1;33m       /  SOLDIER  \\\033[0m")
+	fmt.Println("\033[1;33m      |  .----.    |      \033[0m")
+	fmt.Println("\033[1;33m      |  |DB  |    |      \033[0m")
+	fmt.Println("\033[1;33m       \\  `--'   /       \033[0m")
 	fmt.Println("\033[1;33m        '--------'        \033[0m")
-	fmt.Println("\033[1;36m  SoldierDB\033[0m · mission-ready embedded database")
+	fmt.Println("\033[1;36m  S O L D I E R D B\033[0m")
+	fmt.Println("\033[2m  mission-ready embedded database\033[0m")
 	fmt.Println("Type \033[33m\\help\033[0m for shortcuts, \033[33m\\about\033[0m for identity, \033[33m\\q\033[0m to quit.")
 }
 
@@ -215,7 +218,7 @@ func handleMetaCommand(engine *sql.Engine, command string) (handled, quit bool) 
 	case "\\vector":
 		fmt.Print("Vector search example:\n  CREATE TABLE docs (id INTEGER PRIMARY KEY, embedding VECTOR(3));\n  SELECT id FROM docs ORDER BY cosine_distance(embedding, VECTOR(1, 0, 0)) LIMIT 10;\n")
 		return true, false
-	case "\\about":
+	case "\\about", "about":
 		fmt.Println("SoldierDB — mission-ready embedded database")
 		fmt.Println("Identity: disciplined storage, dependable queries, ready for deployment.")
 		return true, false

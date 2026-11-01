@@ -29,9 +29,15 @@ void print_help() {
 }
 
 void show_banner() {
-    for (const char* frame : {"·", "··", "···"}) {
-        std::cout << "\r\033[36mStarting SoldierDB " << frame << "\033[0m" << std::flush;
-        std::this_thread::sleep_for(std::chrono::milliseconds(70));
+    const std::vector<std::string> steps = {
+        "initializing pager", "loading B-tree", "arming SQL layer", "mission ready"};
+    for (std::size_t index = 0; index < steps.size(); ++index) {
+        const std::size_t filled = (index + 1) * 18 / steps.size();
+        std::string bar;
+        for (std::size_t i = 0; i < filled; ++i) bar += "█";
+        for (std::size_t i = filled; i < 18; ++i) bar += "·";
+        std::cout << "\r\033[2K\033[33m[" << bar << "]\033[0m " << steps[index] << std::flush;
+        std::this_thread::sleep_for(std::chrono::milliseconds(90));
     }
     std::cout << "\r\033[2K"
               << "\033[1;33m        .--------.        \033[0m\n"
@@ -40,7 +46,8 @@ void show_banner() {
               << "\033[1;33m      |  |DB  |    |      \033[0m\n"
               << "\033[1;33m       \\  `--'   /       \033[0m\n"
               << "\033[1;33m        '--------'        \033[0m\n"
-              << "\033[1;36m  SoldierDB\033[0m · mission-ready embedded database\n"
+              << "\033[1;36m  S O L D I E R D B\033[0m\n"
+              << "\033[2m  mission-ready embedded database\033[0m\n"
               << "Type \033[33m\\help\033[0m for shortcuts, \033[33m\\about\033[0m for identity, \033[33m\\q\033[0m to quit.\n";
 }
 
@@ -115,7 +122,7 @@ bool meta_command(soldierdb::Database& db, const std::string& input, bool& quit)
         std::cout << "Vector search example:\n  CREATE TABLE docs (id INTEGER PRIMARY KEY, embedding VECTOR(3));\n  SELECT id FROM docs ORDER BY cosine_distance(embedding, VECTOR(1, 0, 0)) LIMIT 10;\n";
         return true;
     }
-    if (command == "\\about") {
+    if (command == "\\about" || command == "about") {
         std::cout << "SoldierDB — mission-ready embedded database\n"
                   << "Identity: disciplined storage, dependable queries, ready for deployment.\n";
         return true;
