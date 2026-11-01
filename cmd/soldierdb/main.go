@@ -87,6 +87,16 @@ func repl(engine *sql.Engine) error {
 		line = strings.TrimSuffix(line, "\r")
 
 		trimmed := strings.TrimSpace(line)
+		if buffer.Len() > 0 {
+			switch trimmed {
+			case "\\reset", "\\cancel":
+				buffer.Reset()
+				fmt.Println("input cleared")
+				continue
+			case "\\q", "\\quit", "exit", "quit":
+				return nil
+			}
+		}
 		if buffer.Len() == 0 {
 			handled, quit := handleMetaCommand(engine, trimmed)
 			if quit {
@@ -183,6 +193,7 @@ func printHelp() {
   \d TABLE          describe a table
   \vector           show a vector search example
   \about            show SoldierDB identity
+  \reset, \cancel   clear unfinished input
   \clear, \cls      clear the terminal
 
 SQL statements end with a semicolon. Examples:

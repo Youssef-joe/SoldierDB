@@ -115,6 +115,18 @@ fn repl(db: &Database) -> io::Result<()> {
         };
         let line = line?;
 
+        if !buffer.is_empty() {
+            match line.trim() {
+                "\\reset" | "\\cancel" => {
+                    buffer.clear();
+                    println!("input cleared");
+                    continue;
+                }
+                "\\q" | "\\quit" | "exit" | "quit" => return Ok(()),
+                _ => {}
+            }
+        }
+
         if buffer.is_empty() {
             match handle_meta_command(db, line.trim())
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error))?
@@ -243,6 +255,7 @@ fn print_help() {
          \x20 \\d TABLE          describe a table\n\
          \x20 \\vector           show a vector search example\n\
          \x20 \\about            show SoldierDB identity\n\
+         \x20 \\reset, \\cancel   clear unfinished input\n\
          \x20 \\clear, \\cls      clear the terminal\n\
          \n\
          SQL statements end with a semicolon. Examples:\n\

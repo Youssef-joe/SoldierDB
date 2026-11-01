@@ -24,6 +24,7 @@ void print_help() {
               << "  \\d TABLE          describe a table\n"
               << "  \\vector           show a vector search example\n"
               << "  \\about            show SoldierDB identity\n"
+              << "  \\reset, \\cancel   clear unfinished input\n"
               << "  \\clear, \\cls      clear the terminal\n\n"
               << "SQL statements end with a semicolon.\n";
 }
@@ -143,6 +144,14 @@ int repl(soldierdb::Database& db) {
     while (true) {
         if (interactive) std::cout << (buffer.empty() ? "soldierdb> " : "   ...> ") << std::flush;
         if (!std::getline(std::cin, line)) break;
+        if (!buffer.empty() && (line == "\\reset" || line == "\\cancel")) {
+            buffer.clear();
+            std::cout << "input cleared\n";
+            continue;
+        }
+        if (!buffer.empty() && (line == "\\q" || line == "\\quit" || line == "exit" || line == "quit")) {
+            return 0;
+        }
         if (buffer.empty()) {
             bool quit = false;
             if (meta_command(db, line, quit)) {
