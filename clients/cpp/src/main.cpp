@@ -23,6 +23,7 @@ void print_help() {
               << "  \\dt, \\tables      list tables\n"
               << "  \\d TABLE          describe a table\n"
               << "  \\vector           show a vector search example\n"
+              << "  \\about            show SoldierDB identity\n"
               << "  \\clear, \\cls      clear the terminal\n\n"
               << "SQL statements end with a semicolon.\n";
 }
@@ -33,12 +34,14 @@ void show_banner() {
         std::this_thread::sleep_for(std::chrono::milliseconds(70));
     }
     std::cout << "\r\033[2K"
-              << "\033[1;36m __   __                         ____  ____  \033[0m\n"
-              << "\033[1;36m \\ \\ / /__  _   _ ___  ___   |  _ \\| __ ) \033[0m\n"
-              << "\033[1;36m  \\ V / _ \\| | | / __|/ _ \\  | | | |  _ \\ \033[0m\n"
-              << "\033[1;36m   | | (_) | |_| \\__ \\  __/  | |_| | |_) |\033[0m\n"
-              << "\033[1;36m   |_|\\___/ \\__,_|___/\\___|  |____/|____/ \033[0m\n"
-              << "SoldierDB C++ shell · type \033[33m\\help\033[0m for shortcuts, \033[33m\\q\033[0m to quit.\n";
+              << "\033[1;33m        .--------.        \033[0m\n"
+              << "\033[1;33m       /  SOLDIER  \\\033[0m\n"
+              << "\033[1;33m      |  .----.    |      \033[0m\n"
+              << "\033[1;33m      |  |DB  |    |      \033[0m\n"
+              << "\033[1;33m       \\  `--'   /       \033[0m\n"
+              << "\033[1;33m        '--------'        \033[0m\n"
+              << "\033[1;36m  SoldierDB\033[0m · mission-ready embedded database\n"
+              << "Type \033[33m\\help\033[0m for shortcuts, \033[33m\\about\033[0m for identity, \033[33m\\q\033[0m to quit.\n";
 }
 
 void print_result(const soldierdb::Result& result) {
@@ -110,6 +113,11 @@ bool meta_command(soldierdb::Database& db, const std::string& input, bool& quit)
     }
     if (command == "\\vector") {
         std::cout << "Vector search example:\n  CREATE TABLE docs (id INTEGER PRIMARY KEY, embedding VECTOR(3));\n  SELECT id FROM docs ORDER BY cosine_distance(embedding, VECTOR(1, 0, 0)) LIMIT 10;\n";
+        return true;
+    }
+    if (command == "\\about") {
+        std::cout << "SoldierDB — mission-ready embedded database\n"
+                  << "Identity: disciplined storage, dependable queries, ready for deployment.\n";
         return true;
     }
     if (command == "\\clear" || command == "\\cls") {

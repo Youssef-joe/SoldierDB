@@ -153,14 +153,14 @@ fn show_banner() {
         std::thread::sleep(std::time::Duration::from_millis(70));
     }
     print!("\r\x1b[2K");
-    println!("\x1b[1;36m __   __                         ____  ____  \x1b[0m");
-    println!("\x1b[1;36m \\ \\ / /__  _   _ ___  ___   |  _ \\| __ ) \x1b[0m");
-    println!("\x1b[1;36m  \\ V / _ \\| | | / __|/ _ \\  | | | |  _ \\ \x1b[0m");
-    println!("\x1b[1;36m   | | (_) | |_| \\__ \\  __/  | |_| | |_) |\x1b[0m");
-    println!("\x1b[1;36m   |_|\\___/ \\__,_|___/\\___|  |____/|____/ \x1b[0m");
-    println!(
-        "SoldierDB Rust shell · type \x1b[33m\\help\x1b[0m for shortcuts, \x1b[33m\\q\x1b[0m to quit."
-    );
+    println!("\x1b[1;33m        .--------.        \x1b[0m");
+    println!("\x1b[1;33m       /  SOLDIER  \\\x1b[0m");
+    println!("\x1b[1;33m      |  .----.    |      \x1b[0m");
+    println!("\x1b[1;33m      |  |DB  |    |      \x1b[0m");
+    println!("\x1b[1;33m       \\  `--'   /       \x1b[0m");
+    println!("\x1b[1;33m        '--------'        \x1b[0m");
+    println!("\x1b[1;36m  SoldierDB\x1b[0m · mission-ready embedded database");
+    println!("Type \x1b[33m\\help\x1b[0m for shortcuts, \x1b[33m\\about\x1b[0m for identity, \x1b[33m\\q\x1b[0m to quit.");
 }
 
 fn execute(db: &Database, sql: &str) {
@@ -232,6 +232,7 @@ fn print_help() {
          \x20 \\dt, \\tables      list tables\n\
          \x20 \\d TABLE          describe a table\n\
          \x20 \\vector           show a vector search example\n\
+         \x20 \\about            show SoldierDB identity\n\
          \x20 \\clear, \\cls      clear the terminal\n\
          \n\
          SQL statements end with a semicolon. Examples:\n\
@@ -274,6 +275,11 @@ fn handle_meta_command(db: &Database, command: &str) -> Result<Option<bool>, Str
         }
         "\\vector" => {
             println!("Vector search example:\n  CREATE TABLE docs (id INTEGER PRIMARY KEY, embedding VECTOR(3));\n  SELECT id FROM docs ORDER BY cosine_distance(embedding, VECTOR(1, 0, 0)) LIMIT 10;");
+            Ok(Some(false))
+        }
+        "\\about" => {
+            println!("SoldierDB — mission-ready embedded database");
+            println!("Identity: disciplined storage, dependable queries, ready for deployment.");
             Ok(Some(false))
         }
         "\\clear" | "\\cls" => {

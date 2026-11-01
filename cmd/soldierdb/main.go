@@ -125,12 +125,14 @@ func showBanner() {
 		time.Sleep(70 * time.Millisecond)
 	}
 	fmt.Print("\r\033[2K")
-	fmt.Println("\033[1;36m __   __                         ____  ____  ")
-	fmt.Println("\033[1;36m \\ \\ / /__  _   _ ___  ___   |  _ \\| __ ) ")
-	fmt.Println("\033[1;36m  \\ V / _ \\| | | / __|/ _ \\  | | | |  _ \\ ")
-	fmt.Println("\033[1;36m   | | (_) | |_| \\__ \\  __/  | |_| | |_) |")
-	fmt.Println("\033[1;36m   |_|\\___/ \\__,_|___/\\___|  |____/|____/ \\033[0m")
-	fmt.Println("SoldierDB shell · type \\033[33m\\help\\033[0m for shortcuts, \\033[33m\\q\\033[0m to quit.")
+	fmt.Println("\033[1;33m        .--------.        ")
+	fmt.Println("\033[1;33m       /  SOLDIER  \\")
+	fmt.Println("\033[1;33m      |  .----.    |      ")
+	fmt.Println("\033[1;33m      |  |DB  |    |      ")
+	fmt.Println("\033[1;33m       \\  `--'   /       ")
+	fmt.Println("\033[1;33m        '--------'        \033[0m")
+	fmt.Println("\033[1;36m  SoldierDB\033[0m · mission-ready embedded database")
+	fmt.Println("Type \033[33m\\help\033[0m for shortcuts, \033[33m\\about\033[0m for identity, \033[33m\\q\033[0m to quit.")
 }
 
 func execute(engine *sql.Engine, query string) {
@@ -176,6 +178,7 @@ func printHelp() {
   \dt, \tables      list tables
   \d TABLE          describe a table
   \vector           show a vector search example
+  \about            show SoldierDB identity
   \clear, \cls      clear the terminal
 
 SQL statements end with a semicolon. Examples:
@@ -211,6 +214,10 @@ func handleMetaCommand(engine *sql.Engine, command string) (handled, quit bool) 
 		return true, false
 	case "\\vector":
 		fmt.Print("Vector search example:\n  CREATE TABLE docs (id INTEGER PRIMARY KEY, embedding VECTOR(3));\n  SELECT id FROM docs ORDER BY cosine_distance(embedding, VECTOR(1, 0, 0)) LIMIT 10;\n")
+		return true, false
+	case "\\about":
+		fmt.Println("SoldierDB — mission-ready embedded database")
+		fmt.Println("Identity: disciplined storage, dependable queries, ready for deployment.")
 		return true, false
 	case "\\clear", "\\cls":
 		fmt.Print("\033[H\033[2J")
