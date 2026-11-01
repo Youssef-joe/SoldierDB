@@ -161,12 +161,13 @@ fn show_banner() {
         std::thread::sleep(std::time::Duration::from_millis(90));
     }
     print!("\r\x1b[2K");
-    println!("\x1b[1;33m        .--------.        \x1b[0m");
-    println!("\x1b[1;33m       /  SOLDIER  \\\x1b[0m");
-    println!("\x1b[1;33m      |  .----.    |      \x1b[0m");
-    println!("\x1b[1;33m      |  |DB  |    |      \x1b[0m");
-    println!("\x1b[1;33m       \\  `--'   /       \x1b[0m");
-    println!("\x1b[1;33m        '--------'        \x1b[0m");
+    println!("\x1b[1;33m       .-=========-.       \x1b[0m");
+    println!("\x1b[1;33m      /  .-------.  \\\x1b[0m");
+    println!("\x1b[1;36m     /  /  _____  \\  \\\x1b[0m");
+    println!("\x1b[1;36m    |  |  | DB  |  |  |    \x1b[0m");
+    println!("\x1b[1;32m    |  |  |_____|  |  |    \x1b[0m");
+    println!("\x1b[1;33m     \\  \\_____/  /  /     \x1b[0m");
+    println!("\x1b[1;33m      '---.____.---'       \x1b[0m");
     println!("\x1b[1;36m  S O L D I E R D B\x1b[0m");
     println!("\x1b[2m  mission-ready embedded database\x1b[0m");
     println!("Type \x1b[33m\\help\x1b[0m for shortcuts, \x1b[33m\\about\x1b[0m for identity, \x1b[33m\\q\x1b[0m to quit.");
