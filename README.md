@@ -73,6 +73,7 @@ make shared        # build libsoldierdb shared library and header
 make rust          # build the Rust client
 make cpp           # build the C++ client
 make check         # fmt check + Go tests + C, Rust and C++ client tests
+make stress        # ~5 min stress test; writes build/stress/report.html (see docs/STRESS.md)
 ```
 
 ## Vector search

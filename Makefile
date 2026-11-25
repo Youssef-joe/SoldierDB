@@ -1,4 +1,4 @@
-.PHONY: all test fmt fmt-check build run install demo-video site-video shared ctest rust cpp check clean
+.PHONY: all test fmt fmt-check build run install demo-video site-video shared ctest rust cpp check clean stress stress-quick
 
 GOCACHE := $(CURDIR)/.gocache
 GO      ?= go
@@ -30,10 +30,10 @@ test:
 	$(GO) test ./...
 
 fmt:
-	gofmt -w ./cmd ./engine ./capi
+	gofmt -w ./cmd ./engine ./capi ./internal
 
 fmt-check:
-	@out="$$(gofmt -l ./cmd ./engine ./capi 2>/dev/null)"; \
+	@out="$$(gofmt -l ./cmd ./engine ./capi ./internal 2>/dev/null)"; \
 	if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 build:
@@ -66,6 +66,18 @@ site-video: demo-video
 	ffmpeg -y -loglevel error -i $(BUILD)/demo/shell-bare.mp4 -c:v libx264 -preset slow -crf 24 \
 		-pix_fmt yuv420p -movflags +faststart -an site/media/soldierdb-shell.mp4
 	ffmpeg -y -loglevel error -sseof -0.1 -i $(BUILD)/demo/shell-bare.mp4 -frames:v 1 -q:v 3 site/media/soldierdb-shell.jpg
+
+# Stress tests write results.json and report.html to $(BUILD)/stress. The
+# binary is built first because crash-recovery starts copies of itself.
+stress:
+	mkdir -p $(BUILD)
+	$(GO) build -o $(BUILD)/soldierdb-stress ./cmd/soldierdb-stress
+	$(BUILD)/soldierdb-stress -profile standard -out $(BUILD)/stress
+
+stress-quick:
+	mkdir -p $(BUILD)
+	$(GO) build -o $(BUILD)/soldierdb-stress ./cmd/soldierdb-stress
+	$(BUILD)/soldierdb-stress -profile quick -out $(BUILD)/stress
 
 shared:
 	mkdir -p $(BUILD)
