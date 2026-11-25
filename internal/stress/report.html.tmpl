@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>SoldierDB stress test report, {{.Date}}</title>
+<style>
+@page { size: A4; margin: 14mm 12mm; }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 860px; padding: 28px 24px 48px; background: #ffffff; color: #1d2329;
+  font: 14px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 19px; margin: 36px 0 12px; padding-bottom: 4px; border-bottom: 2px solid #d5dbe1; }
+h3 { font-size: 16px; margin: 0; }
+h4 { font-size: 14px; margin: 18px 0 4px; }
+p { margin: 6px 0; }
+code { font: 12.5px ui-monospace, Menlo, Consolas, monospace; background: #f3f5f7; padding: 0 3px; border-radius: 3px; word-break: break-word; }
+.meta { color: #4a5560; margin: 0 0 14px; }
+.meta td { padding: 1px 14px 1px 0; vertical-align: top; }
+.meta td:first-child { color: #6b7782; white-space: nowrap; }
+nav.toc { border: 1px solid #d5dbe1; border-radius: 6px; padding: 8px 14px; margin: 12px 0; font-size: 13px; break-inside: avoid; }
+nav.toc ol { margin: 4px 0; padding-left: 20px; columns: 2; column-gap: 28px; }
+nav.toc li { break-inside: avoid; }
+nav.toc ol ol { columns: 1; }
+.verdict { border: 2px solid; border-radius: 6px; padding: 12px 16px; margin: 18px 0 10px; font-size: 20px; font-weight: 700; break-inside: avoid; }
+.verdict.pass { border-color: #2e7d32; background: #eef7ee; color: #1b5e20; }
+.verdict.fail { border-color: #8a949d; background: #f6f8fa; color: #1d2329; }
+.verdict small { display: block; font-size: 13px; font-weight: 400; color: #39434c; margin-top: 2px; }
+.held { border: 1px solid #b7d3b9; background: #f6fbf6; border-radius: 6px; padding: 10px 16px; margin: 10px 0; break-inside: avoid; }
+.held h3 { font-size: 15px; margin-bottom: 4px; }
+table.data { border-collapse: collapse; width: 100%; margin: 8px 0 4px; font-size: 13px; }
+table.data th, table.data td { border-bottom: 1px solid #e1e6ea; padding: 5px 8px; text-align: left; vertical-align: top; }
+table.data th { background: #f3f5f7; font-weight: 600; }
+table.data td.num, table.data th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.badge { display: inline-block; min-width: 58px; text-align: center; padding: 1px 8px; border-radius: 4px; font-size: 12px;
+  font-weight: 700; letter-spacing: .04em; border: 1.5px solid; white-space: nowrap; }
+.badge.pass { color: #1b5e20; border-color: #2e7d32; background: #eef7ee; }
+.badge.fail { color: #ffffff; border-color: #8e1414; background: #b71c1c; }
+.badge.skip { color: #4a5560; border-color: #8a949d; background: #f3f5f7; border-style: dashed; }
+.tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+.tile { flex: 1 1 180px; border: 1px solid #d5dbe1; border-radius: 6px; padding: 10px 12px; break-inside: avoid; }
+.tile .value { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tile .label { font-weight: 600; }
+.tile .note { color: #6b7782; font-size: 12px; }
+.tile.alert { border: 2px solid #5b6670; }
+.card { border: 1px solid #d5dbe1; border-radius: 6px; padding: 14px 16px; margin: 12px 0; break-inside: avoid; }
+.card.finding { border-left: 5px solid #5b6670; }
+.card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.tag { font-size: 12px; font-weight: 600; border: 1px solid #8a949d; border-radius: 4px; padding: 0 6px; white-space: nowrap; }
+.tag.known { border: 1.5px solid #1f4e79; color: #1f4e79; }
+.field { margin: 8px 0 2px; font-size: 12px; font-weight: 700; color: #4a5560; text-transform: uppercase; letter-spacing: .04em; }
+pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; border: 1px solid #e1e6ea; border-radius: 4px;
+  padding: 8px 10px; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; margin: 4px 0; }
+.technical { color: #39434c; font-size: 13px; }
+.scenario { margin-top: 32px; padding-top: 4px; border-top: 2px solid #d5dbe1; }
+.scenario-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 10px 0 6px; }
+.scenario .name { color: #6b7782; font: 12px ui-monospace, Menlo, Consolas, monospace; }
+.columns { display: flex; flex-wrap: wrap; gap: 18px; }
+.columns > div { flex: 1 1 300px; }
+.kv td { padding: 2px 12px 2px 0; vertical-align: top; font-size: 13px; }
+.kv td:first-child { color: #6b7782; }
+ul { margin: 4px 0; padding-left: 20px; }
+.note-box { background: #f3f5f7; border-radius: 4px; padding: 8px 12px; margin: 8px 0; font-size: 13px; }
+figure { margin: 14px 0; break-inside: avoid; }
+figcaption { color: #4a5560; font-size: 12.5px; margin-top: 2px; }
+svg.chart { display: block; max-width: 100%; height: auto; font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+svg .grid { stroke: #e3e7eb; stroke-width: 1; }
+svg .axisline { stroke: #5b6670; stroke-width: 1; }
+svg .tick { font-size: 11px; fill: #39434c; }
+svg .axis { font-size: 12px; fill: #1d2329; }
+svg .legend { font-size: 11px; fill: #1d2329; }
+svg .value { font-size: 10.5px; fill: #1d2329; }
+a { color: #1f4e79; }
+.footer { margin-top: 40px; color: #6b7782; font-size: 12px; }
+@media print {
+  body { max-width: none; padding: 0; font-size: 12px; }
+  h2, h3, h4 { break-after: avoid; }
+  .scenario { break-before: page; border-top: none; }
+  .card, .tile, figure, table.data tr, .verdict, .held, nav.toc { break-inside: avoid; }
+  a { color: inherit; text-decoration: none; }
+  pre { font-size: 10.5px; }
+}
+</style>
+</head>
+<body>
+
+<h1>SoldierDB stress test report</h1>
+<table class="meta">
+<tr><td>Date</td><td>{{.Date}}</td></tr>
+<tr><td>Database version</td><td>{{.Commit}}</td></tr>
+<tr><td>Machine</td><td>{{.Machine}}</td></tr>
+<tr><td>Profile</td><td>{{.Meta.Profile}}, total run time {{.Duration}}</td></tr>
+<tr><td>Random seed</td><td>{{.Meta.Seed}}</td></tr>
+</table>
+
+<nav class="toc"><strong>Contents</strong>
+<ol>
+<li><a href="#summary">Summary</a></li>
+<li><a href="#key-numbers">Key numbers</a></li>
+{{if .Findings}}<li><a href="#findings">Findings</a></li>{{end}}
+<li><a href="#details">Scenario details</a>
+<ol>{{range .Sections}}<li><a href="#{{.Anchor}}">{{.Title}}</a></li>{{end}}</ol></li>
+<li><a href="#method">How the numbers were measured</a></li>
+<li><a href="#limits">What this does and does not show</a></li>
+<li><a href="#reproduce">Reproduce</a></li>
+</ol>
+</nav>
+
+<h2 id="summary">Summary</h2>
+<div class="verdict {{if .AllPassed}}pass{{else}}fail{{end}}">
+{{.Passed}} of {{.Total}} scenarios passed
+<small>{{.Verdict}}</small>
+</div>
+
+{{if or .HeldUp .Measured}}<div class="held">
+<h3>What held up well</h3>
+<ul>
+{{range .HeldUp}}<li><a href="#{{.Anchor}}">{{.Title}}</a>: {{.Text}}</li>
+{{end}}{{range .Measured}}<li><a href="#{{.Anchor}}">{{.Title}}</a>: measured, {{.Text}}.</li>
+{{end}}</ul>
+</div>{{end}}
+
+<table class="data">
+<thead><tr><th>Scenario</th><th>What a pass shows</th><th>Result</th><th class="num">Operations</th><th>Headline</th></tr></thead>
+<tbody>
+{{range .Summary}}<tr>
+<td><a href="#{{.Anchor}}">{{.Title}}</a></td>
+<td>{{.Proves}}</td>
+<td><span class="badge {{.Class}}">{{.Status}}</span></td>
+<td class="num">{{.TotalOps}}</td>
+<td>{{.Headline}}</td>
+</tr>
+{{end}}</tbody>
+</table>
+
+<h2 id="key-numbers">Key numbers</h2>
+<div class="tiles">
+{{range .Tiles}}<div class="tile{{if .Alert}} alert{{end}}"><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div><div class="note">{{.Note}}</div></div>
+{{end}}</div>
+
+{{if .Findings}}
+<h2 id="findings">Findings</h2>
+<p>Each issue is described in plain language first, then with what an engineer needs to reproduce it: the failing operation, the command with its seed, the engine code most likely involved and a trimmed stack. Issues that the roadmap already tracks are marked with their issue number.</p>
+{{range .Findings}}<div class="card finding">
+<div class="card-head"><h3>{{.Scenario}}</h3><div class="tags"><span class="tag">{{.Kind}}</span>{{if .KnownIssue}}<span class="tag known">Known, tracked in {{.KnownIssue}}</span>{{end}}{{if gt .Occurrences 1}}<span class="tag">observed {{.Occurrences}} times</span>{{end}}</div></div>
+<p>{{.Summary}}</p>
+<div class="technical">
+{{if .Operation}}<div class="field">Failing operation</div><p>{{.Operation}}</p>{{end}}
+{{if .Others}}<div class="field">Other occurrences</div><ul>{{range .Others}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .MoreNote}}<p>{{.MoreNote}}</p>{{end}}
+{{if .Detail}}<div class="field">Detail</div><pre>{{.Detail}}</pre>{{end}}
+{{if .Reproduce}}<div class="field">Reproduce</div><pre>{{.Reproduce}}</pre>{{end}}
+{{if .CodeLocation}}<div class="field">Likely code location</div><p>{{.CodeLocation}}</p>{{end}}
+{{if .Stack}}<div class="field">Stack (trimmed)</div><pre>{{.Stack}}</pre>{{end}}
+<p><a href="#{{.Anchor}}">Scenario details</a></p>
+</div>
+</div>
+{{end}}{{end}}
+
+<h2 id="details">Scenario details</h2>
+{{range .Sections}}<section class="scenario" id="{{.Anchor}}">
+<div class="scenario-head"><div><h3>{{.Title}}</h3><span class="name">{{.Name}}{{if .Performance}} · performance measurement{{end}}</span></div><span class="badge {{.Class}}">{{.Status}}</span></div>
+<p>{{.Description}}</p>
+{{if .Findings}}<p class="note-box"><strong>{{.Findings}} issue occurrence(s) observed</strong>{{if .Dropped}} ({{.Dropped}} of them counted but not stored individually){{end}}. See <a href="#findings">Findings</a>.</p>{{end}}
+<div class="columns">
+<div><h4>What was checked</h4><ul>{{range .Verified}}<li>{{.}}</li>{{end}}</ul></div>
+<div><h4>Configuration and outcome</h4><table class="kv">{{range .Config}}<tr><td>{{.Name}}</td><td>{{.Value}}</td></tr>{{end}}{{range .Facts}}<tr><td>{{.Name}}</td><td>{{.Value}}</td></tr>{{end}}</table></div>
+</div>
+{{range .Notes}}<p class="note-box">{{.}}</p>{{end}}
+{{if .Ops}}<h4>Operations</h4>
+<table class="data">
+<thead><tr><th>Operation</th><th class="num">Count</th><th class="num">Errors</th><th class="num">Per second</th><th class="num">p50</th><th class="num">p90</th><th class="num">p99</th><th class="num">p99.9</th><th class="num">Max</th></tr></thead>
+<tbody>
+{{range .Ops}}<tr><td>{{.Op}}</td><td class="num">{{.Count}}</td><td class="num">{{.Errors}}</td><td class="num">{{.OpsPerSec}}</td><td class="num">{{.P50}}</td><td class="num">{{.P90}}</td><td class="num">{{.P99}}</td><td class="num">{{.P999}}</td><td class="num">{{.Max}}</td></tr>
+{{end}}</tbody>
+</table>
+<p class="technical">"Errors" counts calls that returned an error or panicked where success was expected; expected rejections, such as a duplicate key or a transfer without funds, are not errors.</p>
+{{end}}
+{{range .Charts}}<figure>
+<h4>{{.Title}}</h4>
+{{.SVG}}
+<figcaption>{{.Caption}}</figcaption>
+</figure>
+{{end}}</section>
+{{end}}
+
+<h2 id="method">How the numbers were measured</h2>
+<ul>
+{{range .Method}}<li>{{.}}</li>
+{{end}}</ul>
+
+<h2 id="limits">What this does and does not show</h2>
+<ul>
+{{range .Limits}}<li>{{.}}</li>
+{{end}}</ul>
+
+<h2 id="reproduce">Reproduce</h2>
+<p>The whole run, from the repository root:</p>
+<pre>{{.Reproduce}}</pre>
+<p>Add <code>-scenarios name</code> to repeat a single scenario. The seed makes every worker take the same decisions again; the interleaving between concurrent workers still differs from run to run.</p>
+
+<p class="footer">Generated by soldierdb-stress (cmd/soldierdb-stress). This file is self-contained and works offline.</p>
+</body>
+</html>
