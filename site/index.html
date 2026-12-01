@@ -146,6 +146,42 @@ section.block{padding:84px 0; border-bottom:2px solid var(--ink)}
 .intel li a:hover{text-decoration:underline}
 .intel .num{font-family:"IBM Plex Mono",monospace; color:var(--red); font-weight:600}
 
+/* Proving ground */
+.proof{display:grid; grid-template-columns:repeat(4,1fr); gap:22px}
+.proof .card{padding-top:28px}
+.proof .fig{display:block; font-family:"Black Ops One",Impact,sans-serif; font-size:clamp(40px,4.4vw,54px); line-height:1; color:var(--olive-2); margin:4px 0 10px}
+.proof .fig small{font-size:.5em; color:var(--ink-3)}
+.proof .card h3{font-size:18px; margin:0 0 8px}
+.proof .card p{font-size:15px}
+.proof .card b{font-family:"IBM Plex Mono",monospace; color:var(--red)}
+.gauges{display:grid; grid-template-columns:1fr 1fr; gap:22px; margin-top:22px}
+.gauge{border:2px solid var(--ink); border-radius:var(--radius); background:var(--paper-2); box-shadow:6px 6px 0 var(--brass)}
+.gauge .bar{display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; background:var(--ink); color:var(--paper); padding:8px 14px; font-size:13px; letter-spacing:.08em; text-transform:uppercase}
+:root[data-theme="dark"] .gauge .bar{background:var(--paper-3); color:var(--ink)}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .gauge .bar{background:var(--paper-3); color:var(--ink)}}
+.gauge-body{padding:18px}
+.gauge-body > p{margin:16px 0 0; font-size:14.5px; color:var(--ink-2)}
+.meter{list-style:none; margin:0; padding:0; display:grid; gap:10px; font-family:"IBM Plex Mono",monospace; font-size:13.5px}
+.meter li{display:grid; grid-template-columns:92px 1fr 56px; gap:12px; align-items:center}
+.meter i{display:block; height:14px; width:var(--w); background:var(--ink-3); border:1.5px solid var(--ink)}
+.meter li.peak i{background:var(--olive-2)}
+.meter li.peak b{color:var(--olive-2)}
+.meter b{text-align:right; font-weight:600}
+.meter span{white-space:nowrap}
+.tally{width:100%; border-collapse:collapse; font-family:"IBM Plex Mono",monospace; font-size:13.5px}
+.tally th, .tally td{text-align:left; padding:9px 10px 9px 0; border-bottom:1px dashed var(--line); font-weight:400}
+.tally thead th{font-family:"Special Elite",ui-monospace,monospace; font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--ink-3)}
+.tally tbody th{color:var(--ink-3)}
+.tally td{font-weight:600}
+.debrief{margin-top:44px; display:grid; grid-template-columns:1fr 1fr; border:2px solid var(--ink); border-radius:var(--radius); background:var(--paper-2)}
+.debrief > div{padding:18px 22px}
+.debrief > div + div{border-left:2px solid var(--ink)}
+.debrief h3{margin:0 0 10px; font-size:18px; text-transform:uppercase}
+.debrief ul{margin:0; padding-left:18px; font-size:15px; color:var(--ink-2)}
+.debrief li{margin-bottom:6px}
+.debrief a{font-family:"IBM Plex Mono",monospace; color:var(--red); font-weight:600; text-decoration:none}
+.debrief a:hover{text-decoration:underline}
+
 /* Footer */
 footer{padding:48px 0 60px}
 footer .wrap{display:flex; justify-content:space-between; align-items:center; gap:24px; flex-wrap:wrap}
@@ -160,6 +196,8 @@ footer small{color:var(--ink-3)}
   .manual{grid-template-columns:1fr 1fr}
   .campaign{grid-template-columns:1fr 1fr}
   .orders{grid-template-columns:1fr}
+  .proof{grid-template-columns:1fr 1fr}
+  .gauges{grid-template-columns:1fr}
   nav.links{display:none}
   .top .wrap{justify-content:space-between}
   .top .btn{margin-left:auto}
@@ -168,7 +206,11 @@ footer small{color:var(--ink-3)}
   .wrap{padding:0 16px}
   .specs .wrap{grid-template-columns:1fr 1fr}
   .spec:nth-child(3){border-left:0}
-  .manual, .campaign{grid-template-columns:1fr}
+  .manual, .campaign, .proof{grid-template-columns:1fr}
+  .debrief{grid-template-columns:1fr}
+  .debrief > div + div{border-left:0; border-top:2px solid var(--ink)}
+  .meter li{grid-template-columns:84px 1fr 50px; gap:8px; font-size:12.5px}
+  .tally{font-size:12px}
   section.block{padding:60px 0}
   .stamp{right:6px; font-size:16px}
   .poster{box-shadow:6px 6px 0 var(--olive)}
@@ -221,6 +263,7 @@ footer small{color:var(--ink-3)}
     <nav class="links" aria-label="Sections">
       <a href="#manual">Field manual</a>
       <a href="#chain">Chain of command</a>
+      <a href="#proof">Proving ground</a>
       <a href="#orders">Orders</a>
       <a href="#campaign">Campaign</a>
     </nav>
@@ -361,10 +404,79 @@ footer small{color:var(--ink-3)}
   </div>
 </section>
 
+<section class="block" id="proof">
+  <div class="wrap">
+    <div class="sec-head">
+      <div><span class="eyebrow type">Section 3</span><h2 class="stencil">Proving ground</h2></div>
+      <p>An independent stress run put the engine under concurrent readers and writers, checked every answer against a reference, and killed the process mid-write. These are its numbers, including what did not hold.</p>
+    </div>
+    <div class="proof">
+      <article class="card"><span class="fm type">Integrity</span>
+        <span class="fig">494M</span><h3>values read back and verified</h3><p>Each value carried its own key, version and checksum, under concurrent readers and writers. Mismatches: <b>0</b>.</p></article>
+      <article class="card"><span class="fm type">Atomicity</span>
+        <span class="fig">308k</span><h3>account totals summed mid-transfer</h3><p>Readers added up every balance while writers moved money between accounts. Every total was exact: no half-applied transaction was ever seen.</p></article>
+      <article class="card"><span class="fm type">Recovery</span>
+        <span class="fig">40<small>/40</small></span><h3>process kills recovered</h3><p><code class="mono">SIGKILL</code> at a random moment during writes. The file reopened every time, with no torn transaction and no confirmed commit missing.</p></article>
+      <article class="card"><span class="fm type">SQL</span>
+        <span class="fig">40.1k</span><h3>statements checked</h3><p>Inserts, updates, deletes, lookups, COUNT and SUM, and BEGIN…COMMIT / ROLLBACK blocks, all matched an in-memory copy of the table.</p></article>
+    </div>
+
+    <div class="gauges">
+      <div class="gauge">
+        <div class="bar type"><span>Point reads per second</span><span>20k keys · no writer</span></div>
+        <div class="gauge-body">
+          <ul class="meter" aria-label="Point reads per second by number of readers">
+            <li><span>1 reader</span><i style="--w:61%"></i><b>1.34M</b></li>
+            <li class="peak"><span>2 readers</span><i style="--w:100%"></i><b>2.19M</b></li>
+            <li><span>4 readers</span><i style="--w:84%"></i><b>1.85M</b></li>
+            <li><span>8 readers</span><i style="--w:90%"></i><b>1.96M</b></li>
+            <li><span>16 readers</span><i style="--w:73%"></i><b>1.59M</b></li>
+          </ul>
+          <p>Median lookup under 1.2 µs at every reader count. Throughput peaks at two readers today; lifting that ceiling is tracked in <a href="https://github.com/Youssef-joe/SoldierDB/issues/40">#40</a>.</p>
+        </div>
+      </div>
+      <div class="gauge">
+        <div class="bar type"><span>Cost of a commit</span><span>one writer</span></div>
+        <div class="gauge-body">
+          <table class="tally">
+            <thead><tr><th scope="col">Batch</th><th scope="col">Durable (fsync)</th><th scope="col">NoSync</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">1 key</th><td>189 commits/s</td><td>58.5k commits/s</td></tr>
+              <tr><th scope="row">10 keys</th><td>1.9k keys/s</td><td>130k keys/s</td></tr>
+              <tr><th scope="row">100 keys</th><td>9.3k keys/s</td><td>150k keys/s</td></tr>
+            </tbody>
+          </table>
+          <p>A durable commit waits for two real flushes to disk, about 5 ms per commit. Batching 100 keys per transaction gives roughly 50× the durable throughput.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="debrief">
+      <div>
+        <h3 class="stencil">What the run found</h3>
+        <ul>
+          <li>About 3% of writes near the maximum key and value sizes panic instead of being stored (<a href="https://github.com/Youssef-joe/SoldierDB/issues/2">#2</a>). The file kept its last committed state every time.</li>
+          <li>Readers wait while a durable commit is in progress (<a href="https://github.com/Youssef-joe/SoldierDB/issues/23">#23</a>).</li>
+          <li>SQL point statements scan the whole table (<a href="https://github.com/Youssef-joe/SoldierDB/issues/19">#19</a>).</li>
+        </ul>
+      </div>
+      <div>
+        <h3 class="stencil">How it was measured</h3>
+        <ul>
+          <li>One run of 4 min 27 s on an Apple M2 (8 cores), macOS, Go 1.26.</li>
+          <li>Throughput varied about 15% between runs: read it as orders of magnitude.</li>
+          <li>Kills test a process crash, not a power cut.</li>
+          <li>Data sets of tens of thousands of keys.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section class="block" id="orders">
   <div class="wrap">
     <div class="sec-head">
-      <div><span class="eyebrow type">Section 3</span><h2 class="stencil">Your orders</h2></div>
+      <div><span class="eyebrow type">Section 4</span><h2 class="stencil">Your orders</h2></div>
       <p>Requires Go 1.24+. Rust and a C++20 toolchain are only needed for the clients.</p>
     </div>
     <div class="orders">
@@ -398,7 +510,7 @@ make shared</pre></div>
 <section class="block" id="campaign">
   <div class="wrap">
     <div class="sec-head">
-      <div><span class="eyebrow type">Section 4</span><h2 class="stencil">The campaign</h2></div>
+      <div><span class="eyebrow type">Section 5</span><h2 class="stencil">The campaign</h2></div>
       <p>Ground taken and the objectives ahead. The full plan lives in <a href="https://github.com/Youssef-joe/SoldierDB/blob/main/ROADMAP.md">ROADMAP.md</a>.</p>
     </div>
     <div class="campaign">
