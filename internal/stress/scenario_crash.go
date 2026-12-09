@@ -3,7 +3,6 @@ package stress
 import (
 	"bufio"
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/Youssef-joe/SoldierDB/engine/db"
 	"github.com/Youssef-joe/SoldierDB/engine/kv"
-	"github.com/Youssef-joe/SoldierDB/engine/pager"
 )
 
 const (
@@ -264,11 +262,7 @@ func runCrash(env *Env) error {
 				Reproduce:    env.Reproduce,
 				CodeLocation: "engine/pager/pager.go OpenWithOptions, loadMeta and loadFreeList (recovery on open)",
 			}
-			// A file whose size is not a whole number of pages is the torn
-			// trailing page the roadmap already tracks.
-			if errors.Is(err, pager.ErrCorrupt) && strings.Contains(err.Error(), "size") {
-				finding.KnownIssue = "#5"
-			}
+			// Report labels the torn trailing page (#5) from the error text.
 			env.Report(finding)
 			break
 		}

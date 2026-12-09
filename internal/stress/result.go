@@ -142,6 +142,9 @@ type ScenarioResult struct {
 	Findings        []Finding      `json:"findings"`
 	FindingsDropped int            `json:"findings_dropped"`
 	FindingCounts   map[string]int `json:"finding_counts"`
+	// KnownCounts counts the findings that match a known upstream issue,
+	// by issue. They are included in FindingCounts too.
+	KnownCounts map[string]int `json:"known_issue_counts,omitempty"`
 
 	TotalOps      uint64 `json:"total_ops"`
 	VerifiedReads uint64 `json:"verified_reads"`
