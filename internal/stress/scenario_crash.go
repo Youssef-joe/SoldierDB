@@ -43,7 +43,9 @@ func crashScenario() Scenario {
 			"number on a whole group of keys, and only after the commit has returned does the program print that number as confirmed. " +
 			"The test then kills it without warning (SIGKILL) at a random moment, opens the file and checks what survived, many times over " +
 			"on the same file. SIGKILL ends the process abruptly, but the operating system keeps whatever the process already handed to it, " +
-			"so this tests a program crash, not a power cut or a disk failure.",
+			"so this tests a program crash, not a power cut or a disk failure. For the same reason it does not test fsync or the order " +
+			"of the writes in a commit: it would pass with fsync switched off. What it does test is that a commit never overwrites pages " +
+			"the previous state still needs (copy-on-write) and that the switch to the new state happens in one step (the meta page).",
 		Verified: []string{
 			"The file opens after every kill.",
 			"All keys carry the same transaction number: no transaction is ever half-applied.",
