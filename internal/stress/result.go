@@ -6,8 +6,12 @@ import "time"
 type Status string
 
 const (
-	StatusPass    Status = "PASS"
-	StatusFail    Status = "FAIL"
+	StatusPass Status = "PASS"
+	StatusFail Status = "FAIL"
+	// StatusKnown means every finding of the scenario matches a known
+	// upstream issue (see knownIssues). It fails the run only in strict
+	// mode.
+	StatusKnown   Status = "KNOWN"
 	StatusSkipped Status = "SKIPPED"
 )
 
@@ -191,12 +195,38 @@ type RunResult struct {
 	Scenarios []ScenarioResult `json:"scenarios"`
 }
 
-// Passed reports whether no scenario failed.
-func (r *RunResult) Passed() bool {
+// onlyKnownFindings reports whether the scenario has findings and all of
+// them, including the ones not stored, match a known issue.
+func (r *ScenarioResult) onlyKnownFindings() bool {
+	findings, known := 0, 0
+	for _, count := range r.FindingCounts {
+		findings += count
+	}
+	for _, count := range r.KnownCounts {
+		known += count
+	}
+	return findings > 0 && known == findings
+}
+
+// Passed reports whether no scenario failed. Scenarios that only ran into
+// known issues count as failed when strict is set.
+func (r *RunResult) Passed(strict bool) bool {
 	for _, scenario := range r.Scenarios {
-		if scenario.Status == StatusFail {
+		if scenario.Status == StatusFail || (strict && scenario.Status == StatusKnown) {
 			return false
 		}
 	}
 	return true
+}
+
+// KnownOnly returns how many scenarios ran into known issues and nothing
+// else.
+func (r *RunResult) KnownOnly() int {
+	count := 0
+	for _, scenario := range r.Scenarios {
+		if scenario.Status == StatusKnown {
+			count++
+		}
+	}
+	return count
 }

@@ -20,26 +20,28 @@ var reportTemplateText string
 var reportTemplate = template.Must(template.New("report").Parse(reportTemplateText))
 
 type reportView struct {
-	Meta      RunMeta
-	Date      string
-	Commit    string
-	Machine   string
-	Duration  string
-	Passed    int
-	Failed    int
-	Verdict   string
-	Skipped   int
-	Total     int
-	AllPassed bool
-	HeldUp    []heldUpItem
-	Measured  []heldUpItem
-	Summary   []summaryRow
-	Tiles     []statTile
-	Findings  []findingView
-	Sections  []sectionView
-	Method    []string
-	Limits    []string
-	Reproduce string
+	Meta     RunMeta
+	Date     string
+	Commit   string
+	Machine  string
+	Duration string
+	Passed   int
+	Failed   int
+	Verdict  string
+	Skipped  int
+	Total    int
+	// Known counts the scenarios that only ran into known issues.
+	Known        int
+	VerdictClass string
+	HeldUp       []heldUpItem
+	Measured     []heldUpItem
+	Summary      []summaryRow
+	Tiles        []statTile
+	Findings     []findingView
+	Sections     []sectionView
+	Method       []string
+	Limits       []string
+	Reproduce    string
 }
 
 // heldUpItem is one line of the "What held up well" block.
@@ -168,6 +170,8 @@ func buildView(run *RunResult) reportView {
 			view.Passed++
 		case StatusFail:
 			view.Failed++
+		case StatusKnown:
+			view.Known++
 		default:
 			view.Skipped++
 		}
@@ -186,8 +190,8 @@ func buildView(run *RunResult) reportView {
 		view.Findings = append(view.Findings, groupFindings(result, anchor)...)
 		view.Sections = append(view.Sections, buildSection(result, anchor))
 	}
-	view.AllPassed = view.Failed == 0
-	view.Verdict = verdictNote(view.Failed, view.Skipped)
+	view.VerdictClass = verdictClass(view.Failed, view.Known)
+	view.Verdict = verdictNote(view.Failed, view.Known, view.Skipped)
 	view.Tiles = buildTiles(run)
 	view.Method = methodNotes()
 	view.Limits = buildLimits(run)
@@ -267,12 +271,32 @@ func groupFindings(result *ScenarioResult, anchor string) []findingView {
 	return groups
 }
 
-func verdictNote(failed, skipped int) string {
+// verdictClass picks the colour of the verdict: a run whose only findings
+// are known issues does not fail, but it is not shown as clean either.
+func verdictClass(failed, known int) string {
+	switch {
+	case failed > 0:
+		return "fail"
+	case known > 0:
+		return "known"
+	default:
+		return "pass"
+	}
+}
+
+func verdictNote(failed, known, skipped int) string {
 	note := "No issues were observed in this run."
 	if failed == 1 {
 		note = "One scenario observed issues; it is described with reproduction steps under Findings."
 	} else if failed > 1 {
 		note = fmt.Sprintf("%d scenarios observed issues; each is described with reproduction steps under Findings.", failed)
+	} else if known > 0 {
+		note = "No new issues were observed in this run."
+	}
+	if known == 1 {
+		note += " One scenario ran into an issue that is already tracked and nothing else; it is marked KNOWN and described under Findings."
+	} else if known > 1 {
+		note += fmt.Sprintf(" %d scenarios ran into issues that are already tracked and nothing else; they are marked KNOWN and described under Findings.", known)
 	}
 	if skipped == 1 {
 		note += " One scenario was skipped."
@@ -288,6 +312,8 @@ func statusClass(status Status) string {
 		return "pass"
 	case StatusFail:
 		return "fail"
+	case StatusKnown:
+		return "known"
 	default:
 		return "skip"
 	}

@@ -131,6 +131,8 @@ func (runner *Runner) finalize(scenario Scenario, env *Env, started time.Time, r
 	case runErr != nil && errors.Is(runErr, ErrSkipped):
 		snapshot.Status = StatusSkipped
 		snapshot.Notes = append(snapshot.Notes, runErr.Error())
+	case snapshot.onlyKnownFindings():
+		snapshot.Status = StatusKnown
 	case len(snapshot.FindingCounts) > 0:
 		snapshot.Status = StatusFail
 	default:

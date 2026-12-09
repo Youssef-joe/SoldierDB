@@ -15,8 +15,9 @@ import (
 	"github.com/Youssef-joe/SoldierDB/internal/stress"
 )
 
-// Exit codes: 0 every scenario passed, 1 a scenario failed, 2 usage or
-// harness error.
+// Exit codes: 0 no scenario failed, 1 a scenario failed, 2 usage or harness
+// error. A scenario that only ran into known issues fails the run with
+// -strict and not without it.
 const (
 	exitPassed = 0
 	exitFailed = 1
@@ -38,6 +39,7 @@ type options struct {
 	duration   time.Duration
 	durationOK bool
 	keep       bool
+	strict     bool
 	renderOnly string
 	crashChild string
 	crashKeys  int
@@ -75,6 +77,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&opts.scenarios, "scenarios", "", "comma-separated scenarios to run (default: all): "+strings.Join(stress.ScenarioNames(stress.All()), ", "))
 	flags.DurationVar(&opts.duration, "duration", 10*time.Minute, "per-scenario duration for the soak profile; overrides the timed scenarios of other profiles when set")
 	flags.BoolVar(&opts.keep, "keep", false, "keep the database files after the run")
+	flags.BoolVar(&opts.strict, "strict", false, "fail the run on known issues too (default: only findings that match no known issue fail it)")
 	flags.StringVar(&opts.renderOnly, "render-only", "", "rebuild the report from an existing results.json instead of running scenarios")
 	flags.StringVar(&opts.crashChild, "crash-child", "", "internal: run as the crash-recovery child on this database file")
 	flags.IntVar(&opts.crashKeys, "crash-keys", 0, "internal: keys per transaction in crash-child mode")
@@ -209,7 +212,10 @@ func runStress(opts options, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "seed %d\n", seed)
 	fmt.Fprintln(stdout, "results:", jsonPath)
 	fmt.Fprintln(stdout, "report: ", htmlPath)
-	if !run.Passed() {
+	if known := run.KnownOnly(); known > 0 && !opts.strict {
+		fmt.Fprintf(stderr, "%d scenario(s) ran into known issues only; -strict fails the run on them\n", known)
+	}
+	if !run.Passed(opts.strict) {
 		return exitFailed
 	}
 	return exitPassed

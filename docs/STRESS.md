@@ -27,8 +27,24 @@ go run ./cmd/soldierdb-stress -profile quick|standard|soak -seed N -scenarios a,
 - `-render-only build/stress/results.json` rebuilds `report.html` from an
   earlier run without running anything.
 
-Exit code: 0 if every scenario passed, 1 if any failed, 2 on a usage or
+- `-strict` fails the run on known issues too (see below).
+
+Exit code: 0 if no scenario failed, 1 if any failed, 2 on a usage or
 harness error.
+
+## Known issues
+
+A finding that matches an open upstream issue is labelled with it, such as
+the split overflow panic (#2). A scenario whose findings are all known gets the
+status `KNOWN` instead of `FAIL`. It does not fail the run, so the exit code
+can gate CI while those issues are open, and the report still lists the
+findings in full. Any finding that matches no known issue fails the run as
+before.
+
+The list is `knownIssues` in `internal/stress/known.go`: one entry per issue,
+with the finding kind and the panic or error text it matches. When an issue is
+fixed, remove its entry, so that the problem fails the run if it returns. Until
+then, `-strict` gives the same result: with it, `KNOWN` scenarios fail the run.
 
 ## Scenarios
 
@@ -37,7 +53,7 @@ harness error.
 | `kv-mixed-durable`, `kv-mixed-nosync` | Writers with disjoint key ranges and exact private models (set, delete, multi-key `Update`, deliberately aborted `Update`) run alongside readers doing `Get` and `Scan`. Values carry their key, a version and a CRC, so readers detect torn or mixed-up values and versions going backwards; scans must be ordered and in range. Final content equals the writers' models, before and after reopening. |
 | `bank-transfer` | Transfers between accounts in one transaction (`Update` and `Begin`/`Commit`); some are rejected after a buffered write. Readers sum all accounts in one `View` or one `Begin(false)`; the total must never change and no balance may go negative. Final balances equal the committed transfers. |
 | `size-churn` | One writer inserts, overwrites and deletes keys of 1..`MaxKeySize` bytes with values of 0..`MaxValueSize` bytes (biased to the extremes), checked against `kv.MemoryStore`, while readers scan. Samples file pages and free pages over time. A panic is recorded with the operation's sizes, the handle is reopened and the file is checked against the last committed state. |
-| `crash-recovery` | A child process commits numbered transactions with fsync and prints each number after `Update` returns. The parent SIGKILLs it at a random moment, reopens the file and checks: every key carries the same number (no torn transaction), the number is the last acknowledged one or one more, the scan is ordered and complete. |
+| `crash-recovery` | A child process commits numbered transactions with fsync and prints each number after `Update` returns. The parent SIGKILLs it at a random moment, reopens the file and checks: every key carries the same number (no torn transaction), the number is the last acknowledged one or one more, the scan is ordered and complete. The cycles stop at the first failed check, because the file is damaged from then on. |
 | `sql-mixed` | INSERT (including duplicate keys), UPDATE, DELETE, point SELECT, COUNT/SUM and BEGIN…COMMIT / BEGIN…ROLLBACK blocks, checked against an in-memory copy of the table. Calls are serialised by the harness because `sql.Engine` is not goroutine-safe yet (#7). |
 | `reader-scaling` | Point-read throughput and p99 with 1, 2, 4, 8 and 16 readers, without and with one durable writer. Performance only. |
 | `commit-cost` | Commits per second and latency for batches of 1, 10 and 100 keys, with fsync and with NoSync. Performance only. |
