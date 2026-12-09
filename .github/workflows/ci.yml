@@ -1,0 +1,76 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces the run of the previous one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Everything a contributor runs before pushing: gofmt, the Go tests, the
+  # C ABI smoke test, and the Rust and C++ clients.
+  check:
+    name: make check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # The module has no dependencies, so there is nothing to cache.
+          cache: false
+      - run: make check
+
+  # The race detector slows the tests down several times, so it runs once,
+  # on Linux, next to the plain run in `make check`.
+  race:
+    name: go test -race
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test -race ./...
+
+  # A short run of every fuzz target, to catch a target that no longer
+  # builds or that fails within seconds. Targets are found by name, so a new
+  # FuzzXxx function is picked up without a change here.
+  fuzz:
+    name: fuzz smoke run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fuzz every target for 30 seconds
+        run: |
+          set -eu
+          found=0
+          for pkg in $(go list ./...); do
+            # `go test -fuzz` takes one target and one package at a time.
+            listed=$(go test -list '^Fuzz' "$pkg")
+            for target in $(printf '%s\n' "$listed" | grep '^Fuzz' || true); do
+              found=1
+              echo "::group::$pkg $target"
+              go test -run '^$' -fuzz "^$target\$" -fuzztime 30s "$pkg"
+              echo "::endgroup::"
+            done
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No fuzz targets in the module yet."
+          fi
