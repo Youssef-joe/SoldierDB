@@ -156,6 +156,12 @@ func (env *Env) Report(finding Finding) {
 	if finding.At.IsZero() {
 		finding.At = time.Now()
 	}
+	if known, ok := matchKnownIssue(finding.Kind, finding.Detail); ok {
+		finding.KnownIssue = known.Issue
+		if finding.CodeLocation == "" {
+			finding.CodeLocation = known.CodeLocation
+		}
+	}
 	finding.Summary = sanitizePaths(finding.Summary)
 	finding.Detail = sanitizePaths(finding.Detail)
 	finding.Operation = sanitizePaths(finding.Operation)
@@ -169,6 +175,9 @@ func (env *Env) Report(finding Finding) {
 		return
 	}
 	env.result.FindingCounts[finding.Kind]++
+	if finding.KnownIssue != "" {
+		env.result.KnownCounts[finding.KnownIssue]++
+	}
 	if len(env.result.Findings) >= maxStoredFindings {
 		env.result.FindingsDropped++
 		return
@@ -298,6 +307,10 @@ func (env *Env) snapshot() ScenarioResult {
 	copied.FindingCounts = make(map[string]int, len(env.result.FindingCounts))
 	for kind, count := range env.result.FindingCounts {
 		copied.FindingCounts[kind] = count
+	}
+	copied.KnownCounts = make(map[string]int, len(env.result.KnownCounts))
+	for issue, count := range env.result.KnownCounts {
+		copied.KnownCounts[issue] = count
 	}
 	copied.Ops = append([]OpStats(nil), env.result.Ops...)
 	copied.VerifiedReads = env.verifiedReads.Load()

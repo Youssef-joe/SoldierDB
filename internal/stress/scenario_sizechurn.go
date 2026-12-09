@@ -47,26 +47,42 @@ func sizeChurnScenario() Scenario {
 			"If a write does end in a panic, the file still holds exactly the last committed state when reopened.",
 			"How the number of pages and free pages develops over time.",
 		},
-		Budget: func(profile Profile) time.Duration { return profile.Duration + 20*time.Second },
-		Headline: func(result *ScenarioResult) string {
-			panics := result.FindingCounts[FindingPanic]
-			writes := uint64(0)
-			for _, op := range result.Ops {
-				if op.Op != churnOpNames[churnOpScan] {
-					writes += op.Count
-				}
-			}
-			if panics > 0 {
-				return fmt.Sprintf("%d of %s writes ended in a panic (known, #2)", panics, formatCount(float64(writes)))
-			}
-			if len(result.PageGrowth) > 0 {
-				last := result.PageGrowth[len(result.PageGrowth)-1]
-				return fmt.Sprintf("file levels at %s pages", formatCount(float64(last.Pages)))
-			}
-			return ""
-		},
-		Run: runSizeChurn,
+		Budget:   func(profile Profile) time.Duration { return profile.Duration + 20*time.Second },
+		Headline: churnHeadline,
+		Run:      runSizeChurn,
 	}
+}
+
+// churnSplitIssue is the split overflow, the one panic this scenario is
+// known to run into.
+const churnSplitIssue = "#2"
+
+// churnHeadline counts the split-overflow panics apart from all others, so
+// that a new panic is not read as the known one.
+func churnHeadline(result *ScenarioResult) string {
+	panics := result.FindingCounts[FindingPanic]
+	known := result.KnownCounts[churnSplitIssue]
+	other := panics - known
+	writes := uint64(0)
+	for _, op := range result.Ops {
+		if op.Op != churnOpNames[churnOpScan] {
+			writes += op.Count
+		}
+	}
+	writeText := formatCount(float64(writes))
+	switch {
+	case known > 0 && other > 0:
+		return fmt.Sprintf("%d of %s writes ended in the known panic (%s); other panics: %d", known, writeText, churnSplitIssue, other)
+	case known > 0:
+		return fmt.Sprintf("%d of %s writes ended in a panic (known, %s)", known, writeText, churnSplitIssue)
+	case other > 0:
+		return fmt.Sprintf("panics that match no known issue: %d", other)
+	}
+	if len(result.PageGrowth) > 0 {
+		last := result.PageGrowth[len(result.PageGrowth)-1]
+		return fmt.Sprintf("file levels at %s pages", formatCount(float64(last.Pages)))
+	}
+	return ""
 }
 
 // biasedSize picks a size in [low, high], weighted towards both ends of the
@@ -329,21 +345,15 @@ func (state *churnState) recoverFromPanic(caught *PanicInfo, op string, writes [
 			panicValue:  caught.Value,
 		}
 	}
+	detail := "panic: " + caught.Value
 	state.env.Report(Finding{
-		Kind: FindingPanic,
-		Summary: "A write with key and value sizes inside the documented limits ended in a Go panic inside the engine instead of " +
-			"being stored or rejected with an error. After the panic the same database handle refuses further writes until it is reopened; " +
-			"the file itself kept the last committed state.",
+		Kind:      FindingPanic,
+		Summary:   churnPanicSummary(detail),
 		Operation: fmt.Sprintf("write #%d of the single writer, %s: %s", state.writes, op, describeWrites(writes)),
-		Detail: fmt.Sprintf("panic: %s\nLimits: key %d bytes, value %d bytes, page %d bytes.\nAfterwards %s.\nLive data before the write: %d keys, %s.",
-			caught.Value, btree.MaxKeySize, btree.MaxValueSize, btree.PageSize, probe, state.liveKeys.Load(), formatBytes(float64(state.liveBytes.Load()))),
+		Detail: fmt.Sprintf("%s\nLimits: key %d bytes, value %d bytes, page %d bytes.\nAfterwards %s.\nLive data before the write: %d keys, %s.",
+			detail, btree.MaxKeySize, btree.MaxValueSize, btree.PageSize, probe, state.liveKeys.Load(), formatBytes(float64(state.liveBytes.Load()))),
 		Stack:     caught.Stack,
 		Reproduce: fmt.Sprintf("%s  (single writer, so the write sequence is deterministic; this occurrence is write #%d)", state.env.Reproduce, state.writes),
-		CodeLocation: "engine/btree/tree.go Tree.insertLeaf and Tree.insertInternal split an overfull node at len(keys)/2 by entry count, " +
-			"so one half can still exceed the page; engine/pager/pager.go Pager.Put then panics on data larger than PageSize. " +
-			"engine/db/tx.go Tx.commit does not call pager.Abort when this happens, which leaves the pager transaction open " +
-			"(the \"transaction already active\" error on the next write).",
-		KnownIssue: "#2",
 	})
 
 	if err := closeWithin(old, 10*time.Second); err != nil {
@@ -359,6 +369,21 @@ func (state *churnState) recoverFromPanic(caught *PanicInfo, op string, writes [
 	state.handle.Store(reopened)
 	state.compareWithOracle(fmt.Sprintf("the panic at write #%d and reopening the file", state.writes))
 	return true
+}
+
+// churnPanicSummary describes a write panic. Only the split overflow gets
+// the description of what is known to follow it; Report adds the issue and
+// the code location from the same table. Any other panic is described
+// without assumptions, with what the handle did afterwards in the detail.
+func churnPanicSummary(detail string) string {
+	if known, ok := matchKnownIssue(FindingPanic, detail); ok && known.Issue == churnSplitIssue {
+		return "A write with key and value sizes inside the documented limits ended in a Go panic inside the engine instead of " +
+			"being stored or rejected with an error. After the panic the same database handle refuses further writes until it is reopened; " +
+			"the file itself kept the last committed state."
+	}
+	return "A write with key and value sizes inside the documented limits ended in a Go panic inside the engine instead of " +
+		"being stored or rejected with an error. The panic matches no known issue. The details say what the same database handle " +
+		"did afterwards."
 }
 
 func (state *churnState) compareWithOracle(stage string) {

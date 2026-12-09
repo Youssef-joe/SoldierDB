@@ -72,6 +72,7 @@ func (runner *Runner) runOne(scenario Scenario, position, total int) ScenarioRes
 		Status:        StatusPass,
 		StartedAt:     time.Now(),
 		FindingCounts: map[string]int{},
+		KnownCounts:   map[string]int{},
 	}
 
 	dir := filepath.Join(runner.WorkDir, scenario.Name)
