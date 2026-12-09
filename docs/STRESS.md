@@ -62,7 +62,11 @@ range up to 60 s), merged after the run.
   can behave differently around fsync.
 - SIGKILL is a process crash. The OS page cache survives it, so power loss,
   kernel crashes and disks that drop or reorder writes are not covered; that
-  needs fault injection at the fsync and write level (#10).
+  needs fault injection at the fsync and write level (#10). `crash-recovery`
+  therefore says nothing about fsync or the write order of a commit (data,
+  fsync, meta, fsync): it passes with fsync switched off too. It checks the
+  copy-on-write discipline and the meta-page switch, and fails when a commit
+  reuses freed pages too early.
 - SQL is exercised one statement at a time.
 - Passing means no problem appeared in this many operations with this seed.
   Rare interleavings need longer runs (`-profile soak`) and other seeds.
