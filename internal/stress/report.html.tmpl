@@ -25,6 +25,7 @@ nav.toc ol ol { columns: 1; }
 .verdict { border: 2px solid; border-radius: 6px; padding: 12px 16px; margin: 18px 0 10px; font-size: 20px; font-weight: 700; break-inside: avoid; }
 .verdict.pass { border-color: #2e7d32; background: #eef7ee; color: #1b5e20; }
 .verdict.fail { border-color: #8a949d; background: #f6f8fa; color: #1d2329; }
+.verdict.known { border-color: #1f4e79; background: #eef3f8; color: #1f4e79; }
 .verdict small { display: block; font-size: 13px; font-weight: 400; color: #39434c; margin-top: 2px; }
 .held { border: 1px solid #b7d3b9; background: #f6fbf6; border-radius: 6px; padding: 10px 16px; margin: 10px 0; break-inside: avoid; }
 .held h3 { font-size: 15px; margin-bottom: 4px; }
@@ -36,6 +37,7 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
   font-weight: 700; letter-spacing: .04em; border: 1.5px solid; white-space: nowrap; }
 .badge.pass { color: #1b5e20; border-color: #2e7d32; background: #eef7ee; }
 .badge.fail { color: #ffffff; border-color: #8e1414; background: #b71c1c; }
+.badge.known { color: #1f4e79; border-color: #1f4e79; background: #eef3f8; }
 .badge.skip { color: #4a5560; border-color: #8a949d; background: #f3f5f7; border-style: dashed; }
 .tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
 .tile { flex: 1 1 180px; border: 1px solid #d5dbe1; border-radius: 6px; padding: 10px 12px; break-inside: avoid; }
@@ -108,7 +110,7 @@ a { color: #1f4e79; }
 </nav>
 
 <h2 id="summary">Summary</h2>
-<div class="verdict {{if .AllPassed}}pass{{else}}fail{{end}}">
+<div class="verdict {{.VerdictClass}}">
 {{.Passed}} of {{.Total}} scenarios passed
 <small>{{.Verdict}}</small>
 </div>

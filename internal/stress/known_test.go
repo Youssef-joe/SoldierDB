@@ -84,3 +84,83 @@ func TestSizeChurnHeadlineCountsKnownAndOtherPanicsApart(t *testing.T) {
 		}
 	}
 }
+
+// findingScenario reports the given panic details and nothing else.
+func findingScenario(name string, details ...string) Scenario {
+	return Scenario{Name: name, Title: name, Run: func(env *Env) error {
+		for _, detail := range details {
+			env.Report(Finding{Kind: FindingPanic, Summary: "a panic", Detail: detail})
+		}
+		return nil
+	}}
+}
+
+func TestScenarioWithOnlyKnownFindingsDoesNotFailTheRun(t *testing.T) {
+	clean := Scenario{Name: "clean", Title: "clean", Run: func(env *Env) error { return nil }}
+	results := testRunner(t, tinyProfile()).Run([]Scenario{
+		clean,
+		findingScenario("known-only", splitOverflowPanic, splitOverflowPanic),
+		findingScenario("mixed", splitOverflowPanic, unrelatedPanic),
+		findingScenario("new-only", unrelatedPanic),
+	})
+	want := []Status{StatusPass, StatusKnown, StatusFail, StatusFail}
+	for index, result := range results {
+		if result.Status != want[index] {
+			t.Errorf("%s: status %s, want %s", result.Name, result.Status, want[index])
+		}
+	}
+
+	knownRun := &RunResult{Scenarios: results[:2]}
+	if !knownRun.Passed(false) {
+		t.Error("a run with known issues only failed without -strict")
+	}
+	if knownRun.Passed(true) {
+		t.Error("a run with known issues passed in strict mode")
+	}
+	if knownRun.KnownOnly() != 1 {
+		t.Errorf("KnownOnly() = %d, want 1", knownRun.KnownOnly())
+	}
+	for _, strict := range []bool{false, true} {
+		if (&RunResult{Scenarios: results}).Passed(strict) {
+			t.Errorf("a run with a new finding passed (strict=%v)", strict)
+		}
+		if !(&RunResult{Scenarios: results[:1]}).Passed(strict) {
+			t.Errorf("a clean run failed (strict=%v)", strict)
+		}
+	}
+}
+
+// Findings past the storage cap are counted too, so one unknown finding
+// among many known ones still fails the scenario.
+func TestKnownStatusCountsFindingsThatWereNotStored(t *testing.T) {
+	details := make([]string, 0, maxStoredFindings+6)
+	for len(details) < maxStoredFindings+5 {
+		details = append(details, splitOverflowPanic)
+	}
+	results := testRunner(t, tinyProfile()).Run([]Scenario{
+		findingScenario("known-many", details...),
+		findingScenario("new-last", append(details, unrelatedPanic)...),
+	})
+	if results[0].Status != StatusKnown || results[0].FindingsDropped != 5 {
+		t.Errorf("known-many: status %s, dropped %d; want KNOWN, 5", results[0].Status, results[0].FindingsDropped)
+	}
+	if results[1].Status != StatusFail {
+		t.Errorf("new-last: status %s, want FAIL", results[1].Status)
+	}
+}
+
+func TestReportShowsKnownOnlyRunAsKnown(t *testing.T) {
+	run := syntheticRun()
+	run.Scenarios = run.Scenarios[:2]
+	run.Scenarios[1].Status = StatusKnown
+	run.Scenarios[1].KnownCounts = map[string]int{"#2": 3}
+	report := renderToString(t, run)
+	for _, want := range []string{
+		`class="verdict known"`, "1 of 2 scenarios passed", "No new issues were observed in this run.",
+		"already tracked", `class="badge known">KNOWN<`, "Known, tracked in #2",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report lacks %q", want)
+		}
+	}
+}

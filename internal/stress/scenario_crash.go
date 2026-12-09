@@ -275,9 +275,12 @@ func runCrash(env *Env) error {
 				Reproduce:    env.Reproduce,
 				CodeLocation: "engine/pager/pager.go Pager.Commit (data pages, fsync, meta page, fsync) and loadMeta (choosing the newest valid meta page)",
 			})
-		} else {
-			summary.Recovered++
+			// Later cycles would write to the damaged file and report the
+			// same corruption again, once per cycle.
+			env.Note("The cycles stopped after the first failed check, at kill %d: the file was damaged from then on.", cycle+1)
+			break
 		}
+		summary.Recovered++
 		env.AddVerified(uint64(profile.CrashKeys + 1))
 		if check.committed == lastAck+1 {
 			summary.UnacknowledgedSurvived++
