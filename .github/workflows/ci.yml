@@ -16,13 +16,18 @@ concurrency:
 jobs:
   # Everything a contributor runs before pushing: gofmt, the Go tests, the
   # C ABI smoke test, and the Rust and C++ clients.
+  #
+  # Pull requests run it on Linux only. Hosted macOS runners are scarce: a
+  # job can wait a quarter of an hour and then be cancelled without having
+  # run, which would leave a red check that says nothing about the change.
+  # macOS runs after each merge to main, and by hand from the Actions tab.
   check:
     name: make check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
