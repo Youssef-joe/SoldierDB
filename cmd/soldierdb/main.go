@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -22,58 +23,129 @@ func main() {
 	}
 }
 
+// ui holds the terminal capabilities detected at startup.
+var ui = &termUI{out: os.Stdout}
+
 func run() error {
-	dbPath := flag.String("db", "soldierdb.db", "path to the database file")
+	ui = detectUI()
+	flag.Usage = usage
+	dbFlag := flag.String("db", "", "path to the database file (default $SOLDIERDB_DB, else ~/.soldierdb/soldierdb.db)")
 	command := flag.String("c", "", "execute SQL and exit")
 	flag.Parse()
 
-	engine, err := sql.Open(*dbPath)
+	args := flag.Args()
+	path := *dbFlag
+	// "soldierdb app.db" opens app.db: a lone argument that names a database
+	// file is a path, not SQL.
+	if path == "" && *command == "" && len(args) == 1 && looksLikeDBFile(args[0]) {
+		path, args = args[0], nil
+	}
+	dbPath, err := resolveDBPath(path)
+	if err != nil {
+		return err
+	}
+
+	engine, err := sql.Open(dbPath)
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
 
 	if *command != "" {
+		start := time.Now()
 		res, err := engine.Exec(*command)
 		if err != nil {
 			return err
 		}
-		printResult(res)
+		printResult(res, time.Since(start))
 		return nil
 	}
 
-	if args := flag.Args(); len(args) > 0 {
+	if len(args) > 0 {
+		start := time.Now()
 		res, err := engine.Exec(strings.Join(args, " "))
 		if err != nil {
 			return err
 		}
-		printResult(res)
+		printResult(res, time.Since(start))
 		return nil
 	}
 
-	return repl(engine)
+	return repl(engine, dbPath)
 }
 
-func repl(engine *sql.Engine) error {
-	interactive := false
-	if info, err := os.Stdin.Stat(); err == nil {
-		interactive = info.Mode()&os.ModeCharDevice != 0
+func usage() {
+	fmt.Fprint(flag.CommandLine.Output(), `SoldierDB, mission-ready embedded database
+
+Usage:
+  soldierdb [-db PATH]           open the interactive shell
+  soldierdb PATH.db              open the shell on PATH.db
+  soldierdb [-db PATH] -c SQL    execute SQL and exit
+  soldierdb [-db PATH] SQL...    execute SQL and exit
+
+Without -db the shell opens $SOLDIERDB_DB, or ~/.soldierdb/soldierdb.db.
+
+Options:
+`)
+	flag.PrintDefaults()
+}
+
+// resolveDBPath picks the database file: an explicit path, then
+// $SOLDIERDB_DB, then ~/.soldierdb/soldierdb.db, so the shell can be started
+// from any directory without scattering database files.
+func resolveDBPath(explicit string) (string, error) {
+	path := explicit
+	if path == "" {
+		path = os.Getenv("SOLDIERDB_DB")
 	}
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("no -db given and no home directory: %w", err)
+		}
+		path = filepath.Join(home, ".soldierdb", "soldierdb.db")
+	}
+	if strings.HasPrefix(path, "~"+string(filepath.Separator)) {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, path[2:])
+		}
+	}
+	if dir := filepath.Dir(path); dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+	}
+	return path, nil
+}
+
+// looksLikeDBFile reports whether a lone argument names a database file
+// rather than a SQL statement.
+func looksLikeDBFile(arg string) bool {
+	if strings.ContainsAny(arg, " ;\t\n") {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(arg)) {
+	case ".db", ".sdb", ".soldierdb":
+		return true
+	}
+	info, err := os.Stat(arg)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func repl(engine *sql.Engine, dbPath string) error {
+	interactive := isTerminal(os.Stdin)
 
 	if interactive {
-		showBanner()
+		ui.showBanner(engine, dbPath)
+		defer ui.farewell(dbPath)
 	}
 
-	reader := bufio.NewReader(os.Stdin)
+	reader := bufio.NewReader(typeaheadReader{os.Stdin})
 	var buffer strings.Builder
 
 	for {
 		if interactive {
-			if buffer.Len() == 0 {
-				fmt.Print("soldierdb> ")
-			} else {
-				fmt.Print("   ...> ")
-			}
+			fmt.Print(ui.prompt(engine.InTransaction(), buffer.Len() > 0))
 		}
 
 		line, err := reader.ReadString('\n')
@@ -81,6 +153,9 @@ func repl(engine *sql.Engine) error {
 			return err
 		}
 		if line == "" {
+			if interactive {
+				fmt.Println()
+			}
 			break
 		}
 		line = strings.TrimSuffix(line, "\n")
@@ -91,7 +166,7 @@ func repl(engine *sql.Engine) error {
 			switch trimmed {
 			case "\\reset", "\\cancel":
 				buffer.Reset()
-				fmt.Println("input cleared")
+				ui.note("↺", pal.Olive, "input cleared")
 				continue
 			case "\\q", "\\quit", "exit", "quit":
 				return nil
@@ -128,37 +203,32 @@ func repl(engine *sql.Engine) error {
 	return nil
 }
 
-func showBanner() {
-	steps := []string{"initializing pager", "loading B-tree", "arming SQL layer", "mission ready"}
-	for i, step := range steps {
-		filled := (i + 1) * 18 / len(steps)
-		bar := strings.Repeat("█", filled) + strings.Repeat("·", 18-filled)
-		fmt.Printf("\r\033[2K\033[33m[%s]\033[0m %s", bar, step)
-		time.Sleep(90 * time.Millisecond)
-	}
-	fmt.Print("\r\033[2K")
-	fmt.Println("\033[1;33m       .-=========-.       \033[0m")
-	fmt.Println("\033[1;33m      /  .-------.  \\\033[0m")
-	fmt.Println("\033[1;36m     /  /  _____  \\  \\\033[0m")
-	fmt.Println("\033[1;36m    |  |  | DB  |  |  |    \033[0m")
-	fmt.Println("\033[1;32m    |  |  |_____|  |  |    \033[0m")
-	fmt.Println("\033[1;33m     \\  \\_____/  /  /     \033[0m")
-	fmt.Println("\033[1;33m      '---.____.---'       \033[0m")
-	fmt.Println("\033[1;36m  S O L D I E R D B\033[0m")
-	fmt.Println("\033[2m  mission-ready embedded database\033[0m")
-	fmt.Println("Type \033[33m\\help\033[0m for shortcuts, \033[33m\\about\033[0m for identity, \033[33m\\q\033[0m to quit.")
-}
-
 func execute(engine *sql.Engine, query string) {
+	start := time.Now()
 	res, err := engine.Exec(query)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		ui.errorf(err)
 		return
 	}
-	printResult(res)
+	printResult(res, time.Since(start))
 }
 
-func printResult(res *sql.Result) {
+func printResult(res *sql.Result, elapsed time.Duration) {
+	if ui.fancy {
+		switch {
+		case len(res.Columns) > 0:
+			ui.table(res, elapsed)
+		case res.Message != "":
+			ui.message(res, elapsed)
+		}
+		return
+	}
+	printPlainResult(res)
+}
+
+// printPlainResult is the script-friendly format used when stdout is not a
+// terminal.
+func printPlainResult(res *sql.Result) {
 	if len(res.Columns) > 0 {
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(w, strings.Join(res.Columns, "\t"))
@@ -173,37 +243,12 @@ func printResult(res *sql.Result) {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			return
 		}
-		noun := "rows"
-		if len(res.Rows) == 1 {
-			noun = "row"
-		}
-		fmt.Printf("(%d %s)\n", len(res.Rows), noun)
+		fmt.Printf("(%d %s)\n", len(res.Rows), rowNoun(len(res.Rows)))
 		return
 	}
 	if res.Message != "" {
 		fmt.Println(res.Message)
 	}
-}
-
-func printHelp() {
-	fmt.Print(`SoldierDB shell commands:
-  \q, \quit        quit the shell
-  \h, \help        show this help
-  \dt, \tables      list tables
-  \d TABLE          describe a table
-  \vector           show a vector search example
-  \about            show SoldierDB identity
-  \reset, \cancel   clear unfinished input
-  \clear, \cls      clear the terminal
-
-SQL statements end with a semicolon. Examples:
-  CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER);
-  INSERT INTO users VALUES (1, 'Ada', 36);
-  SELECT name, age FROM users WHERE age > 30 ORDER BY age DESC;
-  BEGIN; ... COMMIT; / ROLLBACK;
-  SHOW TABLES;
-  DESCRIBE users;
-`)
 }
 
 func handleMetaCommand(engine *sql.Engine, command string) (handled, quit bool) {
@@ -215,27 +260,45 @@ func handleMetaCommand(engine *sql.Engine, command string) (handled, quit bool) 
 	case "\\q", "\\quit", "exit", "quit":
 		return true, true
 	case "\\h", "\\help", "help":
-		printHelp()
+		ui.help()
 		return true, false
 	case "\\dt", "\\tables":
 		execute(engine, "SHOW TABLES;")
 		return true, false
 	case "\\d", "\\describe":
 		if len(fields) != 2 {
-			fmt.Fprintln(os.Stderr, "usage: \\d TABLE")
+			ui.errorf(errors.New("usage: \\d TABLE"))
 		} else {
 			execute(engine, "DESCRIBE "+fields[1]+";")
 		}
 		return true, false
 	case "\\vector":
-		fmt.Print("Vector search example:\n  CREATE TABLE docs (id INTEGER PRIMARY KEY, embedding VECTOR(3));\n  SELECT id FROM docs ORDER BY cosine_distance(embedding, VECTOR(1, 0, 0)) LIMIT 10;\n")
+		ui.vectorExample()
 		return true, false
 	case "\\about", "about":
-		fmt.Println("SoldierDB — mission-ready embedded database")
-		fmt.Println("Identity: disciplined storage, dependable queries, ready for deployment.")
+		ui.about()
 		return true, false
-	case "\\clear", "\\cls":
-		fmt.Print("\033[H\033[2J")
+	case "\\clear", "\\cls", "clear", "cls":
+		// Home, erase screen, erase scrollback.
+		if ui.image == "kitty" {
+			fmt.Print("\033_Ga=d\033\\")
+		}
+		fmt.Print("\033[H\033[2J\033[3J")
+		return true, false
+	case "\\theme":
+		mode := "auto"
+		if len(fields) > 1 {
+			mode = strings.ToLower(fields[1])
+		}
+		switch {
+		case !ui.color:
+			ui.note("·", pal.Muted, "colour is off for this terminal")
+		case mode == "light" || mode == "dark" || mode == "auto":
+			theme := ui.setTheme(mode)
+			ui.note("◐", pal.Brass, "theme "+theme)
+		default:
+			ui.errorf(errors.New("usage: \\theme [light|dark|auto]"))
+		}
 		return true, false
 	default:
 		return false, false

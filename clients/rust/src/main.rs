@@ -5,11 +5,16 @@
 //!   soldierdb-rs -db app.db "SELECT 1;"
 //!   soldierdb-rs -db app.db            # interactive REPL
 
+mod logo_gen;
+mod ui;
+
 use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use soldierdb::{Database, QueryResult};
+use ui::Ui;
 
 const USAGE: &str = "\
 SoldierDB Rust client
@@ -43,14 +48,25 @@ fn run() -> Result<(), String> {
     let options = parse_args(env::args().skip(1))?;
 
     let db = Database::open(&options.db).map_err(|e| e.to_string())?;
+    let ui = Ui::detect();
 
     if let Some(sql) = options.command.or(options.sql) {
+        let start = Instant::now();
         let result = db.exec(&sql).map_err(|e| e.to_string())?;
-        print_result(&result);
+        print_result(&ui, &result, start.elapsed());
         return Ok(());
     }
 
-    repl(&db).map_err(|e| e.to_string())
+    let interactive = io::stdin().is_terminal();
+    if interactive {
+        let tables = db.exec("SHOW TABLES;").map(|r| r.len()).unwrap_or(0);
+        ui.show_banner(&options.db, tables);
+    }
+    let outcome = repl(&db, &ui, interactive).map_err(|e| e.to_string());
+    if interactive {
+        ui.farewell(&options.db);
+    }
+    outcome
 }
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -89,28 +105,22 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
     Ok(options)
 }
 
-fn repl(db: &Database) -> io::Result<()> {
-    let interactive = io::stdin().is_terminal();
-    if interactive {
-        show_banner();
-    }
-
-    let stdin = io::stdin();
+fn repl(db: &Database, ui: &Ui, interactive: bool) -> io::Result<()> {
     let mut buffer = String::new();
-    let mut lines = stdin.lock().lines();
+    let mut lines = io::BufReader::new(ui::TypeaheadReader).lines();
+    // The C ABI has no transaction query, so follow BEGIN/COMMIT/ROLLBACK.
+    let mut in_tx = false;
 
     loop {
         if interactive {
-            let prompt = if buffer.is_empty() {
-                "soldierdb> "
-            } else {
-                "   ...> "
-            };
-            print!("{prompt}");
+            print!("{}", ui.prompt(in_tx, !buffer.is_empty()));
             io::stdout().flush()?;
         }
 
         let Some(line) = lines.next() else {
+            if interactive {
+                println!();
+            }
             break;
         };
         let line = line?;
@@ -119,7 +129,7 @@ fn repl(db: &Database) -> io::Result<()> {
             match line.trim() {
                 "\\reset" | "\\cancel" => {
                     buffer.clear();
-                    println!("input cleared");
+                    ui.note("↺", ui::pal().olive, "input cleared");
                     continue;
                 }
                 "\\q" | "\\quit" | "exit" | "quit" => return Ok(()),
@@ -128,9 +138,7 @@ fn repl(db: &Database) -> io::Result<()> {
         }
 
         if buffer.is_empty() {
-            match handle_meta_command(db, line.trim())
-                .map_err(|error| io::Error::new(io::ErrorKind::Other, error))?
-            {
+            match handle_meta_command(db, ui, line.trim(), &mut in_tx) {
                 Some(true) => return Ok(()),
                 Some(false) => continue,
                 None => {}
@@ -149,50 +157,44 @@ fn repl(db: &Database) -> io::Result<()> {
 
         let sql = buffer.trim().to_owned();
         buffer.clear();
-        execute(db, &sql);
+        execute(db, ui, &sql, &mut in_tx);
     }
 
     if !buffer.trim().is_empty() {
-        execute(db, buffer.trim());
+        execute(db, ui, buffer.trim(), &mut in_tx);
     }
     Ok(())
 }
 
-fn show_banner() {
-    let steps = [
-        "initializing pager",
-        "loading B-tree",
-        "arming SQL layer",
-        "mission ready",
-    ];
-    for (index, step) in steps.iter().enumerate() {
-        let filled = (index + 1) * 18 / steps.len();
-        let bar = format!("{}{}", "█".repeat(filled), "·".repeat(18 - filled));
-        print!("\r\x1b[2K\x1b[33m[{bar}]\x1b[0m {step}");
-        let _ = io::stdout().flush();
-        std::thread::sleep(std::time::Duration::from_millis(90));
-    }
-    print!("\r\x1b[2K");
-    println!("\x1b[1;33m       .-=========-.       \x1b[0m");
-    println!("\x1b[1;33m      /  .-------.  \\\x1b[0m");
-    println!("\x1b[1;36m     /  /  _____  \\  \\\x1b[0m");
-    println!("\x1b[1;36m    |  |  | DB  |  |  |    \x1b[0m");
-    println!("\x1b[1;32m    |  |  |_____|  |  |    \x1b[0m");
-    println!("\x1b[1;33m     \\  \\_____/  /  /     \x1b[0m");
-    println!("\x1b[1;33m      '---.____.---'       \x1b[0m");
-    println!("\x1b[1;36m  S O L D I E R D B\x1b[0m");
-    println!("\x1b[2m  mission-ready embedded database\x1b[0m");
-    println!("Type \x1b[33m\\help\x1b[0m for shortcuts, \x1b[33m\\about\x1b[0m for identity, \x1b[33m\\q\x1b[0m to quit.");
-}
-
-fn execute(db: &Database, sql: &str) {
+fn execute(db: &Database, ui: &Ui, sql: &str, in_tx: &mut bool) {
+    let start = Instant::now();
     match db.exec(sql) {
-        Ok(result) => print_result(&result),
-        Err(err) => eprintln!("error: {err}"),
+        Ok(result) => {
+            match result.message() {
+                Some("BEGIN") => *in_tx = true,
+                Some("COMMIT") | Some("ROLLBACK") => *in_tx = false,
+                _ => {}
+            }
+            print_result(ui, &result, start.elapsed());
+        }
+        Err(err) => ui.error(&err.to_string()),
     }
 }
 
-fn print_result(result: &QueryResult) {
+fn print_result(ui: &Ui, result: &QueryResult, elapsed: Duration) {
+    if ui.fancy {
+        if !result.columns().is_empty() {
+            print!("{}", ui.table(result.columns(), result.rows(), elapsed));
+        } else if let Some(message) = result.message().filter(|m| !m.is_empty()) {
+            ui.message(message, elapsed);
+        }
+        return;
+    }
+    print_plain_result(result);
+}
+
+/// The script-friendly format used when stdout is not a terminal.
+fn print_plain_result(result: &QueryResult) {
     if result.columns().is_empty() {
         if let Some(message) = result.message() {
             println!("{message}");
@@ -226,8 +228,7 @@ fn print_result(result: &QueryResult) {
         print_row(row.iter().map(String::as_str), &widths);
     }
 
-    let noun = if result.len() == 1 { "row" } else { "rows" };
-    println!("({} {noun})", result.len());
+    println!("({} {})", result.len(), ui::row_noun(result.len()));
 }
 
 fn print_row<'a>(cells: impl Iterator<Item = &'a str>, widths: &[usize]) {
@@ -246,71 +247,64 @@ fn print_row<'a>(cells: impl Iterator<Item = &'a str>, widths: &[usize]) {
     println!("{line}");
 }
 
-fn print_help() {
-    print!(
-        "SoldierDB shell commands:\n\
-         \x20 \\q, \\quit        quit the shell\n\
-         \x20 \\h, \\help        show this help\n\
-         \x20 \\dt, \\tables      list tables\n\
-         \x20 \\d TABLE          describe a table\n\
-         \x20 \\vector           show a vector search example\n\
-         \x20 \\about            show SoldierDB identity\n\
-         \x20 \\reset, \\cancel   clear unfinished input\n\
-         \x20 \\clear, \\cls      clear the terminal\n\
-         \n\
-         SQL statements end with a semicolon. Examples:\n\
-         \x20 CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER);\n\
-         \x20 INSERT INTO users VALUES (1, 'Ada', 36);\n\
-         \x20 SELECT name, age FROM users WHERE age > 30 ORDER BY age DESC;\n\
-         \x20 BEGIN; ... COMMIT; / ROLLBACK;\n\
-         \x20 SHOW TABLES;\n\
-         \x20 DESCRIBE users;\n"
-    );
-}
-
 /// Handles a shell command. `Some(true)` means quit, `Some(false)` means the
 /// command was handled, and `None` means the input is SQL.
-fn handle_meta_command(db: &Database, command: &str) -> Result<Option<bool>, String> {
+fn handle_meta_command(db: &Database, ui: &Ui, command: &str, in_tx: &mut bool) -> Option<bool> {
     let fields: Vec<&str> = command.split_whitespace().collect();
     if fields.is_empty() {
-        return Ok(Some(false));
+        return Some(false);
     }
     match fields[0] {
-        "\\q" | "\\quit" | "exit" | "quit" => Ok(Some(true)),
+        "\\q" | "\\quit" | "exit" | "quit" => Some(true),
         "\\h" | "\\help" | "help" => {
-            print_help();
-            Ok(Some(false))
+            print!("{}", ui.help());
+            Some(false)
         }
         "\\dt" | "\\tables" => {
-            let result = db.exec("SHOW TABLES;").map_err(|e| e.to_string())?;
-            print_result(&result);
-            Ok(Some(false))
+            execute(db, ui, "SHOW TABLES;", in_tx);
+            Some(false)
         }
         "\\d" | "\\describe" => {
             if fields.len() != 2 {
-                eprintln!("usage: \\d TABLE");
+                ui.error("usage: \\d TABLE");
             } else {
-                let sql = format!("DESCRIBE {};", fields[1]);
-                let result = db.exec(&sql).map_err(|e| e.to_string())?;
-                print_result(&result);
+                execute(db, ui, &format!("DESCRIBE {};", fields[1]), in_tx);
             }
-            Ok(Some(false))
+            Some(false)
         }
         "\\vector" => {
-            println!("Vector search example:\n  CREATE TABLE docs (id INTEGER PRIMARY KEY, embedding VECTOR(3));\n  SELECT id FROM docs ORDER BY cosine_distance(embedding, VECTOR(1, 0, 0)) LIMIT 10;");
-            Ok(Some(false))
+            print!("{}", ui.vector_example());
+            Some(false)
         }
         "\\about" | "about" => {
-            println!("SoldierDB — mission-ready embedded database");
-            println!("Identity: disciplined storage, dependable queries, ready for deployment.");
-            Ok(Some(false))
+            ui.about();
+            Some(false)
         }
-        "\\clear" | "\\cls" => {
-            print!("\x1b[H\x1b[2J");
-            io::stdout().flush().map_err(|e| e.to_string())?;
-            Ok(Some(false))
+        "\\clear" | "\\cls" | "clear" | "cls" => {
+            // kitty keeps images through a screen clear; delete them first.
+            if ui.image == "kitty" {
+                print!("\x1b_Ga=d\x1b\\");
+            }
+            // Home, erase screen, erase scrollback.
+            print!("\x1b[H\x1b[2J\x1b[3J");
+            let _ = io::stdout().flush();
+            Some(false)
         }
-        _ => Ok(None),
+        "\\theme" => {
+            let mode = fields
+                .get(1)
+                .map_or("auto".to_owned(), |m| m.to_lowercase());
+            if !ui.color {
+                ui.note("·", ui::pal().muted, "colour is off for this terminal");
+            } else if matches!(mode.as_str(), "light" | "dark" | "auto") {
+                let theme = ui.set_theme(&mode);
+                ui.note("◐", ui::pal().brass, &format!("theme {theme}"));
+            } else {
+                ui.error("usage: \\theme [light|dark|auto]");
+            }
+            Some(false)
+        }
+        _ => None,
     }
 }
 

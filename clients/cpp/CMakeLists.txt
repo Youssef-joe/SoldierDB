@@ -27,11 +27,16 @@ elseif(UNIX)
     set_target_properties(soldierdb_cpp PROPERTIES INSTALL_RPATH "${SOLDIERDB_BUILD_DIR}")
 endif()
 
-add_executable(soldierdb-cpp src/main.cpp)
+add_executable(soldierdb-cpp src/main.cpp src/ui.cpp)
 target_link_libraries(soldierdb-cpp PRIVATE soldierdb_cpp)
 
 add_executable(soldierdb-cpp-test test/integration.cpp)
 target_link_libraries(soldierdb-cpp-test PRIVATE soldierdb_cpp)
 
 enable_testing()
+add_executable(soldierdb-cpp-ui-test test/ui_test.cpp src/ui.cpp)
+target_include_directories(soldierdb-cpp-ui-test PRIVATE src)
+target_link_libraries(soldierdb-cpp-ui-test PRIVATE soldierdb_cpp)
+
+add_test(NAME cpp_ui COMMAND soldierdb-cpp-ui-test)
 add_test(NAME cpp_integration COMMAND soldierdb-cpp-test "${CMAKE_CURRENT_BINARY_DIR}/integration.db")

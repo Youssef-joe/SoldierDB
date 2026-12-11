@@ -1,4 +1,4 @@
-.PHONY: all test fmt fmt-check build run shared ctest rust cpp check clean
+.PHONY: all test fmt fmt-check build run install demo-video site-video shared ctest rust cpp check clean
 
 GOCACHE := $(CURDIR)/.gocache
 GO      ?= go
@@ -41,7 +41,31 @@ build:
 	$(GO) build -o $(BUILD)/soldierdb ./cmd/soldierdb
 
 run:
-	$(GO) run ./cmd/soldierdb
+	$(GO) run ./cmd/soldierdb -db soldierdb.db
+
+# Installs the soldierdb shell into $(GOBIN) (or $(GOPATH)/bin) so it runs
+# from any directory. Outside the repo it opens ~/.soldierdb/soldierdb.db
+# unless -db or $$SOLDIERDB_DB says otherwise.
+install:
+	$(GO) install ./cmd/soldierdb
+	@echo "installed: $$(command -v soldierdb || echo "$$($(GO) env GOPATH)/bin/soldierdb, add that folder to PATH")"
+
+# Record the shell in a pty and render it to build/demo/soldierdb-terminal.mp4
+# (needs python3 with Pillow, and ffmpeg).
+demo-video:
+	mkdir -p $(BUILD)/demo
+	rm -f $(BUILD)/demo/demo.db
+	$(GO) build -o $(BUILD)/demo/soldierdb ./cmd/soldierdb
+	python3 scripts/demo/record.py $(BUILD)/demo/demo.json $(BUILD)/demo/demo.db $(BUILD)/demo/soldierdb
+	python3 scripts/demo/render.py $(BUILD)/demo/demo.json $(BUILD)/demo/soldierdb-terminal.mp4
+
+# Refresh the landing page's shell recording and its poster frame.
+site-video: demo-video
+	mkdir -p site/media
+	python3 scripts/demo/render.py $(BUILD)/demo/demo.json $(BUILD)/demo/shell-bare.mp4 --bare
+	ffmpeg -y -loglevel error -i $(BUILD)/demo/shell-bare.mp4 -c:v libx264 -preset slow -crf 24 \
+		-pix_fmt yuv420p -movflags +faststart -an site/media/soldierdb-shell.mp4
+	ffmpeg -y -loglevel error -sseof -0.1 -i $(BUILD)/demo/shell-bare.mp4 -frames:v 1 -q:v 3 site/media/soldierdb-shell.jpg
 
 shared:
 	mkdir -p $(BUILD)

@@ -1,10 +1,12 @@
 #include "soldierdb.hpp"
+#include "ui.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <chrono>
 #include <iostream>
 #include <sstream>
-#include <thread>
 
 #if defined(_WIN32)
 #include <io.h>
@@ -16,61 +18,29 @@
 
 namespace {
 
-void print_help() {
-    std::cout << "SoldierDB shell commands:\n"
-              << "  \\q, \\quit        quit the shell\n"
-              << "  \\h, \\help        show this help\n"
-              << "  \\dt, \\tables      list tables\n"
-              << "  \\d TABLE          describe a table\n"
-              << "  \\vector           show a vector search example\n"
-              << "  \\about            show SoldierDB identity\n"
-              << "  \\reset, \\cancel   clear unfinished input\n"
-              << "  \\clear, \\cls      clear the terminal\n\n"
-              << "SQL statements end with a semicolon.\n";
+using Clock = std::chrono::steady_clock;
+
+// ui holds the terminal capabilities detected at startup.
+soldierdb_ui::Ui& ui() {
+    static soldierdb_ui::Ui instance = soldierdb_ui::Ui::detect();
+    return instance;
 }
 
-void show_banner() {
-    const std::vector<std::string> steps = {
-        "initializing pager", "loading B-tree", "arming SQL layer", "mission ready"};
-    for (std::size_t index = 0; index < steps.size(); ++index) {
-        const std::size_t filled = (index + 1) * 18 / steps.size();
-        std::string bar;
-        for (std::size_t i = 0; i < filled; ++i) bar += "█";
-        for (std::size_t i = filled; i < 18; ++i) bar += "·";
-        std::cout << "\r\033[2K\033[33m[" << bar << "]\033[0m " << steps[index] << std::flush;
-        std::this_thread::sleep_for(std::chrono::milliseconds(90));
-    }
-    std::cout << "\r\033[2K"
-              << "\033[1;33m       .-=========-.       \033[0m\n"
-              << "\033[1;33m      /  .-------.  \\\033[0m\n"
-              << "\033[1;36m     /  /  _____  \\  \\\033[0m\n"
-              << "\033[1;36m    |  |  | DB  |  |  |    \033[0m\n"
-              << "\033[1;32m    |  |  |_____|  |  |    \033[0m\n"
-              << "\033[1;33m     \\  \\_____/  /  /     \033[0m\n"
-              << "\033[1;33m      '---.____.---'       \033[0m\n"
-              << "\033[1;36m  S O L D I E R D B\033[0m\n"
-              << "\033[2m  mission-ready embedded database\033[0m\n"
-              << "Type \033[33m\\help\033[0m for shortcuts, \033[33m\\about\033[0m for identity, \033[33m\\q\033[0m to quit.\n";
-}
+// Tracks the explicit transaction from result messages; the C ABI has no
+// in-transaction query. The engine keeps a transaction open after an error.
+bool in_tx = false;
 
-void print_result(const soldierdb::Result& result) {
-    if (result.columns().empty()) {
-        if (!result.message().empty()) std::cout << result.message() << '\n';
-        return;
+void execute(soldierdb::Database& db, const std::string& sql) {
+    const auto start = Clock::now();
+    try {
+        const auto result = db.exec(sql);
+        const auto elapsed = Clock::now() - start;
+        if (result.message() == "BEGIN") in_tx = true;
+        else if (result.message() == "COMMIT" || result.message() == "ROLLBACK") in_tx = false;
+        ui().print_result(result, elapsed);
+    } catch (const soldierdb::Error& error) {
+        ui().error(error.what());
     }
-    for (std::size_t i = 0; i < result.columns().size(); ++i) {
-        if (i) std::cout << "\t";
-        std::cout << result.columns()[i];
-    }
-    std::cout << '\n';
-    for (const auto& row : result.rows()) {
-        for (std::size_t i = 0; i < row.size(); ++i) {
-            if (i) std::cout << "\t";
-            std::cout << row[i].to_string();
-        }
-        std::cout << '\n';
-    }
-    std::cout << "(" << result.rows().size() << (result.rows().size() == 1 ? " row)\n" : " rows)\n");
 }
 
 bool complete_statement(const std::string& sql) {
@@ -106,47 +76,95 @@ bool meta_command(soldierdb::Database& db, const std::string& input, bool& quit)
         return true;
     }
     if (command == "\\h" || command == "\\help" || command == "help") {
-        print_help();
+        ui().help();
         return true;
     }
     if (command == "\\dt" || command == "\\tables") {
-        print_result(db.exec("SHOW TABLES;"));
+        execute(db, "SHOW TABLES;");
         return true;
     }
     if (command == "\\d" || command == "\\describe") {
         std::string table;
         stream >> table;
         if (table.empty()) std::cerr << "usage: \\d TABLE\n";
-        else print_result(db.exec("DESCRIBE " + table + ";"));
+        else execute(db, "DESCRIBE " + table + ";");
         return true;
     }
     if (command == "\\vector") {
-        std::cout << "Vector search example:\n  CREATE TABLE docs (id INTEGER PRIMARY KEY, embedding VECTOR(3));\n  SELECT id FROM docs ORDER BY cosine_distance(embedding, VECTOR(1, 0, 0)) LIMIT 10;\n";
+        ui().vector_example();
         return true;
     }
     if (command == "\\about" || command == "about") {
-        std::cout << "SoldierDB — mission-ready embedded database\n"
-                  << "Identity: disciplined storage, dependable queries, ready for deployment.\n";
+        ui().about();
         return true;
     }
-    if (command == "\\clear" || command == "\\cls") {
-        std::cout << "\033[H\033[2J" << std::flush;
+    if (command == "\\clear" || command == "\\cls" || command == "clear" || command == "cls") {
+        // kitty keeps images through a screen clear, so delete them first.
+        if (ui().image() == "kitty") std::cout << "\033_Ga=d\033\\";
+        // Home, erase screen, erase scrollback.
+        std::cout << "\033[H\033[2J\033[3J" << std::flush;
+        return true;
+    }
+    if (command == "\\theme") {
+        std::string mode = "auto";
+        if (std::string arg; stream >> arg) {
+            std::transform(arg.begin(), arg.end(), arg.begin(), [](unsigned char ch) { return std::tolower(ch); });
+            mode = arg;
+        }
+        if (!ui().color()) {
+            ui().note("·", soldierdb_ui::pal.muted, "colour is off for this terminal");
+        } else if (mode == "light" || mode == "dark" || mode == "auto") {
+            const std::string theme = ui().set_theme(mode);
+            ui().note("◐", soldierdb_ui::pal.brass, "theme " + theme);
+        } else {
+            ui().error("usage: \\theme [light|dark|auto]");
+        }
         return true;
     }
     return false;
 }
 
-int repl(soldierdb::Database& db) {
+// Reads one line, serving keystrokes captured during a terminal query before
+// std::cin so typeahead is not lost.
+bool read_line(std::string& line) {
+    auto& pending = soldierdb_ui::typeahead();
+    if (!pending.empty()) {
+        const auto newline = pending.find('\n');
+        if (newline != std::string::npos) {
+            line = pending.substr(0, newline);
+            pending.erase(0, newline + 1);
+        } else {
+            std::string rest;
+            const std::string head = pending;
+            pending.clear();
+            if (!std::getline(std::cin, rest) && head.empty()) return false;
+            line = head + rest;
+        }
+    } else if (!std::getline(std::cin, line)) {
+        return false;
+    }
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return true;
+}
+
+struct Farewell {
+    const std::string& path;
+    ~Farewell() { ui().farewell(path); }
+};
+
+int run_repl(soldierdb::Database& db) {
     const bool interactive = SOLDIERDB_ISATTY != 0;
-    if (interactive) show_banner();
     std::string buffer;
     std::string line;
     while (true) {
-        if (interactive) std::cout << (buffer.empty() ? "soldierdb> " : "   ...> ") << std::flush;
-        if (!std::getline(std::cin, line)) break;
+        if (interactive) std::cout << ui().prompt(in_tx, !buffer.empty()) << std::flush;
+        if (!read_line(line)) {
+            if (interactive) std::cout << '\n';
+            break;
+        }
         if (!buffer.empty() && (line == "\\reset" || line == "\\cancel")) {
             buffer.clear();
-            std::cout << "input cleared\n";
+            ui().note("↺", soldierdb_ui::pal.olive, "input cleared");
             continue;
         }
         if (!buffer.empty() && (line == "\\q" || line == "\\quit" || line == "exit" || line == "quit")) {
@@ -161,18 +179,18 @@ int repl(soldierdb::Database& db) {
         }
         buffer += line + '\n';
         if (!complete_statement(buffer)) continue;
-        try {
-            print_result(db.exec(buffer));
-        } catch (const soldierdb::Error& error) {
-            std::cerr << "error: " << error.what() << '\n';
-        }
+        execute(db, buffer);
         buffer.clear();
     }
-    if (!buffer.empty()) {
-        try { print_result(db.exec(buffer)); }
-        catch (const soldierdb::Error& error) { std::cerr << "error: " << error.what() << '\n'; }
-    }
+    if (!buffer.empty()) execute(db, buffer);
     return 0;
+}
+
+int repl(soldierdb::Database& db, const std::string& path) {
+    if (SOLDIERDB_ISATTY == 0) return run_repl(db);
+    ui().show_banner(db, path);
+    Farewell farewell{path};
+    return run_repl(db);
 }
 
 } // namespace
@@ -202,8 +220,10 @@ int main(int argc, char** argv) {
 
     try {
         auto db = soldierdb::Database::open(path);
-        if (sql.empty()) return repl(db);
-        print_result(db.exec(sql));
+        if (sql.empty()) return repl(db, path);
+        const auto start = Clock::now();
+        const auto result = db.exec(sql);
+        ui().print_result(result, Clock::now() - start);
         return 0;
     } catch (const soldierdb::Error& error) {
         std::cerr << "error: " << error.what() << '\n';
