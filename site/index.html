@@ -115,6 +115,14 @@ section.block{padding:84px 0; border-bottom:2px solid var(--ink)}
 .troop{border:3px solid var(--ink); background:var(--paper-2); box-shadow:8px 8px 0 var(--brass)}
 .troop svg{display:block; width:100%; height:auto}
 
+/* Shell reel */
+.reel{margin:0; border:2px solid var(--ink); border-radius:var(--radius); overflow:hidden; background:#111209; box-shadow:6px 6px 0 var(--olive)}
+.reel .bar{display:flex; justify-content:space-between; align-items:center; gap:12px; background:var(--ink); color:var(--paper); padding:8px 14px; font-size:13px; letter-spacing:.08em; text-transform:uppercase}
+:root[data-theme="dark"] .reel .bar{background:var(--paper-3); color:var(--ink)}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .reel .bar{background:var(--paper-3); color:var(--ink)}}
+.reel video{display:block; width:100%; height:auto; background:#111209}
+.reel figcaption{padding:10px 14px; font-size:14px; color:var(--code-dim); background:#111209; border-top:1px solid #2E3221}
+
 /* Orders */
 .orders{display:grid; grid-template-columns:1fr 1fr; gap:22px}
 .order{border:2px solid var(--ink); border-radius:var(--radius); overflow:hidden; background:var(--code-bg)}
@@ -264,6 +272,7 @@ footer small{color:var(--ink-3)}
       <a href="#manual">Field manual</a>
       <a href="#chain">Chain of command</a>
       <a href="#proof">Proving ground</a>
+      <a href="#shell">Shell</a>
       <a href="#orders">Orders</a>
       <a href="#campaign">Campaign</a>
     </nav>
@@ -473,10 +482,26 @@ footer small{color:var(--ink-3)}
   </div>
 </section>
 
+<section class="block" id="shell">
+  <div class="wrap">
+    <div class="sec-head">
+      <div><span class="eyebrow type">Section 4</span><h2 class="stencil">The shell</h2></div>
+      <p><code class="mono">make install</code> puts <code class="mono">soldierdb</code> on your PATH. It opens <code class="mono">~/.soldierdb/soldierdb.db</code>, follows your terminal's light or dark theme, and draws the badge as a real image where the terminal can.</p>
+    </div>
+    <figure class="reel">
+      <div class="bar type"><span>Recording · soldierdb shell</span><span>0:39 · real output</span></div>
+      <video id="reel" src="media/soldierdb-shell.mp4" poster="media/soldierdb-shell.jpg"
+             width="1674" height="924" muted loop playsinline preload="metadata" controls
+             aria-label="The SoldierDB shell starting up with its badge animation, then creating a table, inserting rows, querying, running a transaction and showing its identity card"></video>
+      <figcaption>Boot sequence, a table, a query, a transaction, then <code class="mono">\about</code>. Recorded from the shell itself with <code class="mono">make demo-video</code>.</figcaption>
+    </figure>
+  </div>
+</section>
+
 <section class="block" id="orders">
   <div class="wrap">
     <div class="sec-head">
-      <div><span class="eyebrow type">Section 4</span><h2 class="stencil">Your orders</h2></div>
+      <div><span class="eyebrow type">Section 5</span><h2 class="stencil">Your orders</h2></div>
       <p>Requires Go 1.24+. Rust and a C++20 toolchain are only needed for the clients.</p>
     </div>
     <div class="orders">
@@ -510,7 +535,7 @@ make shared</pre></div>
 <section class="block" id="campaign">
   <div class="wrap">
     <div class="sec-head">
-      <div><span class="eyebrow type">Section 5</span><h2 class="stencil">The campaign</h2></div>
+      <div><span class="eyebrow type">Section 6</span><h2 class="stencil">The campaign</h2></div>
       <p>Ground taken and the objectives ahead. The full plan lives in <a href="https://github.com/Youssef-joe/SoldierDB/blob/main/ROADMAP.md">ROADMAP.md</a>.</p>
     </div>
     <div class="campaign">
@@ -562,6 +587,15 @@ make shared</pre></div>
       (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy'},1500)}).catch(function(){});
     });
   });
+})();
+</script>
+<script>
+(() => {
+  const v = document.getElementById('reel');
+  if (!v || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  new IntersectionObserver(([e]) => {
+    if (e.isIntersecting) v.play().catch(() => {}); else v.pause();
+  }, {threshold: .35}).observe(v);
 })();
 </script>
 </body>
