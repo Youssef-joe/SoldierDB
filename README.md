@@ -61,6 +61,7 @@ capi/              C ABI shared library
 clients/rust/      Rust client crate and CLI
 clients/cpp/       C++ client and CMake project
 docs/              design notes and roadmap
+site/              static landing page
 ```
 
 ## Build Targets
@@ -75,6 +76,16 @@ make cpp           # build the C++ client
 make check         # fmt check + Go tests + C, Rust and C++ client tests
 make stress        # ~5 min stress test; writes build/stress/report.html (see docs/STRESS.md)
 ```
+
+## Landing page
+
+The static landing page lives in [`site/`](site/). Preview it with:
+
+```sh
+python3 -m http.server 8080 -d site
+```
+
+Then open <http://localhost:8080>.
 
 ## Vector search
 
