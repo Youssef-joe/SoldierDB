@@ -8,14 +8,15 @@ func (t *Tree) Delete(key []byte) bool {
 		return false
 	}
 
-	newRoot, removed := t.deleteNode(t.root, key)
+	newRoot, removed := t.deleteNode(t.root, 1, key)
 	if !removed {
 		return false
 	}
 	t.del(t.root)
 
 	// Collapse a root that no longer needs an internal node.
-	for newRoot != 0 {
+	for depth := 1; newRoot != 0; depth++ {
+		checkDepth(depth, newRoot)
 		node := t.get(newRoot)
 		if nodeType(node) == TypeInternal && nodeNKeys(node) == 0 {
 			only := nodeGetPtr(node, 0)
@@ -32,13 +33,14 @@ func (t *Tree) Delete(key []byte) bool {
 
 // deleteNode returns the replacement page for the subtree and whether the key
 // was removed. A zero page means the subtree became empty.
-func (t *Tree) deleteNode(pageNo uint64, key []byte) (uint64, bool) {
+func (t *Tree) deleteNode(pageNo uint64, depth int, key []byte) (uint64, bool) {
+	checkDepth(depth, pageNo)
 	node := t.get(pageNo)
 	switch nodeType(node) {
 	case TypeLeaf:
 		return t.deleteLeaf(node, key)
 	case TypeInternal:
-		return t.deleteInternal(node, key)
+		return t.deleteInternal(node, depth, key)
 	default:
 		panic("btree: unknown node type")
 	}
@@ -67,12 +69,12 @@ func (t *Tree) deleteLeaf(node, key []byte) (uint64, bool) {
 	return t.alloc(buildLeaf(keys, values)), true
 }
 
-func (t *Tree) deleteInternal(node, key []byte) (uint64, bool) {
+func (t *Tree) deleteInternal(node []byte, depth int, key []byte) (uint64, bool) {
 	nkeys := int(nodeNKeys(node))
 	idx := int(upperBound(node, key))
 	child := nodeGetPtr(node, uint16(idx))
 
-	newChild, removed := t.deleteNode(child, key)
+	newChild, removed := t.deleteNode(child, depth+1, key)
 	if !removed {
 		return 0, false
 	}

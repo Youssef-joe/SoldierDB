@@ -13,6 +13,20 @@ var (
 	ErrValueTooLarge = errors.New("btree: value too large")
 )
 
+// maxDepth is far above any tree that fits in a file: every internal level at
+// least doubles the number of leaves. Only a damaged file, where pages point in
+// a circle, goes deeper.
+const maxDepth = 64
+
+// checkDepth panics when a descent goes deeper than any valid tree. Without it
+// a cycle of pages would loop forever or overflow the stack, and a Go program
+// cannot recover from a stack overflow.
+func checkDepth(depth int, pageNo uint64) {
+	if depth > maxDepth {
+		panic(fmt.Sprintf("btree: more than %d levels at page %d: the pages form a cycle", maxDepth, pageNo))
+	}
+}
+
 // Tree is a copy-on-write B+tree over a page store.
 //
 // get returns the bytes of a page. alloc stores a node and returns its page
@@ -60,7 +74,7 @@ func (t *Tree) Insert(key, value []byte) error {
 		return nil
 	}
 
-	newRoot, sp := t.insertNode(t.root, key, value)
+	newRoot, sp := t.insertNode(t.root, 1, key, value)
 	t.del(t.root)
 	if sp != nil {
 		newRoot = t.alloc(buildInternal(sp.keys, sp.pages))
@@ -69,13 +83,14 @@ func (t *Tree) Insert(key, value []byte) error {
 	return nil
 }
 
-func (t *Tree) insertNode(pageNo uint64, key, value []byte) (uint64, *split) {
+func (t *Tree) insertNode(pageNo uint64, depth int, key, value []byte) (uint64, *split) {
+	checkDepth(depth, pageNo)
 	node := t.get(pageNo)
 	switch nodeType(node) {
 	case TypeLeaf:
 		return t.insertLeaf(node, key, value)
 	case TypeInternal:
-		return t.insertInternal(node, key, value)
+		return t.insertInternal(node, depth, key, value)
 	default:
 		panic(fmt.Sprintf("btree: unknown node type %d", nodeType(node)))
 	}
@@ -127,12 +142,12 @@ func (t *Tree) insertLeaf(node, key, value []byte) (uint64, *split) {
 	return 0, sp
 }
 
-func (t *Tree) insertInternal(node, key, value []byte) (uint64, *split) {
+func (t *Tree) insertInternal(node []byte, depth int, key, value []byte) (uint64, *split) {
 	nkeys := int(nodeNKeys(node))
 	idx := int(upperBound(node, key))
 
 	child := nodeGetPtr(node, uint16(idx))
-	newChild, sp := t.insertNode(child, key, value)
+	newChild, sp := t.insertNode(child, depth+1, key, value)
 	t.del(child)
 
 	oldKeys := make([][]byte, nkeys)
@@ -182,7 +197,8 @@ func (t *Tree) Get(key []byte) ([]byte, bool) {
 		return nil, false
 	}
 	pageNo := t.root
-	for {
+	for depth := 1; ; depth++ {
+		checkDepth(depth, pageNo)
 		node := t.get(pageNo)
 		switch nodeType(node) {
 		case TypeLeaf:
@@ -206,10 +222,11 @@ func (t *Tree) Scan(start, end []byte, fn func(key, value []byte) bool) {
 	if t.root == 0 {
 		return
 	}
-	t.scanNode(t.root, start, end, fn)
+	t.scanNode(t.root, 1, start, end, fn)
 }
 
-func (t *Tree) scanNode(pageNo uint64, start, end []byte, fn func(key, value []byte) bool) bool {
+func (t *Tree) scanNode(pageNo uint64, depth int, start, end []byte, fn func(key, value []byte) bool) bool {
+	checkDepth(depth, pageNo)
 	node := t.get(pageNo)
 	switch nodeType(node) {
 	case TypeLeaf:
@@ -244,7 +261,7 @@ func (t *Tree) scanNode(pageNo uint64, start, end []byte, fn func(key, value []b
 			if end != nil && lower != nil && bytes.Compare(lower, end) >= 0 {
 				continue
 			}
-			if !t.scanNode(nodeGetPtr(node, uint16(i)), start, end, fn) {
+			if !t.scanNode(nodeGetPtr(node, uint16(i)), depth+1, start, end, fn) {
 				return false
 			}
 		}
@@ -259,14 +276,13 @@ func (t *Tree) Depth() int {
 	if t.root == 0 {
 		return 0
 	}
-	depth := 1
 	pageNo := t.root
-	for {
+	for depth := 1; ; depth++ {
+		checkDepth(depth, pageNo)
 		node := t.get(pageNo)
 		if nodeType(node) == TypeLeaf {
 			return depth
 		}
 		pageNo = nodeGetPtr(node, 0)
-		depth++
 	}
 }

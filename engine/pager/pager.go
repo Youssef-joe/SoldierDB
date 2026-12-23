@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sync"
 
 	"github.com/Youssef-joe/SoldierDB/engine/fsutil"
@@ -509,8 +511,10 @@ func (p *Pager) Commit() error {
 	return nil
 }
 
+// flushDirty writes pages in file order. That is sequential for the disk, and
+// it makes a crash test with a fixed seed see the same writes on every run.
 func (p *Pager) flushDirty() error {
-	for pageNo := range p.dirty {
+	for _, pageNo := range slices.Sorted(maps.Keys(p.dirty)) {
 		page := p.cache[pageNo]
 		if _, err := p.file.WriteAt(page, int64(pageNo*PageSize)); err != nil {
 			return err
