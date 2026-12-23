@@ -38,10 +38,12 @@ func (t *Tree) Root() uint64 { return t.root }
 // SetRoot replaces the root page number.
 func (t *Tree) SetRoot(root uint64) { t.root = root }
 
+// split describes the pages that replace a node that no longer fits in one
+// page. keys[i] is the smallest key reachable through pages[i+1], so there is
+// always one key fewer than there are pages.
 type split struct {
-	left  uint64
-	right uint64
-	key   []byte
+	pages []uint64
+	keys  [][]byte
 }
 
 // Insert adds or replaces a key.
@@ -61,7 +63,7 @@ func (t *Tree) Insert(key, value []byte) error {
 	newRoot, sp := t.insertNode(t.root, key, value)
 	t.del(t.root)
 	if sp != nil {
-		newRoot = t.alloc(buildInternal([][]byte{sp.key}, []uint64{sp.left, sp.right}))
+		newRoot = t.alloc(buildInternal(sp.keys, sp.pages))
 	}
 	t.root = newRoot
 	return nil
@@ -109,14 +111,20 @@ func (t *Tree) insertLeaf(node, key, value []byte) (uint64, *split) {
 		return t.alloc(data), nil
 	}
 
-	mid := len(keys) / 2
-	left := buildLeaf(keys[:mid], values[:mid])
-	right := buildLeaf(keys[mid:], values[mid:])
-	return 0, &split{
-		left:  t.alloc(left),
-		right: t.alloc(right),
-		key:   cloneKey(keys[mid]),
+	at := idx
+	if replaced {
+		at = idx - 1
 	}
+	sp := &split{}
+	start := 0
+	for _, end := range append(leafCuts(keys, values, at), len(keys)) {
+		if start > 0 {
+			sp.keys = append(sp.keys, cloneKey(keys[start]))
+		}
+		sp.pages = append(sp.pages, t.alloc(buildLeaf(keys[start:end], values[start:end])))
+		start = end
+	}
+	return 0, sp
 }
 
 func (t *Tree) insertInternal(node, key, value []byte) (uint64, *split) {
@@ -142,14 +150,14 @@ func (t *Tree) insertInternal(node, key, value []byte) (uint64, *split) {
 		oldPtrs[idx] = newChild
 		keys, ptrs = oldKeys, oldPtrs
 	} else {
-		keys = make([][]byte, 0, nkeys+1)
+		keys = make([][]byte, 0, nkeys+len(sp.keys))
 		keys = append(keys, oldKeys[:idx]...)
-		keys = append(keys, sp.key)
+		keys = append(keys, sp.keys...)
 		keys = append(keys, oldKeys[idx:]...)
 
-		ptrs = make([]uint64, 0, nkeys+2)
+		ptrs = make([]uint64, 0, nkeys+len(sp.pages))
 		ptrs = append(ptrs, oldPtrs[:idx]...)
-		ptrs = append(ptrs, sp.left, sp.right)
+		ptrs = append(ptrs, sp.pages...)
 		ptrs = append(ptrs, oldPtrs[idx+1:]...)
 	}
 
@@ -158,14 +166,13 @@ func (t *Tree) insertInternal(node, key, value []byte) (uint64, *split) {
 		return t.alloc(data), nil
 	}
 
-	mid := len(keys) / 2
+	mid := internalCut(keys)
 	promoted := cloneKey(keys[mid])
 	left := buildInternal(keys[:mid], ptrs[:mid+1])
 	right := buildInternal(keys[mid+1:], ptrs[mid+1:])
 	return 0, &split{
-		left:  t.alloc(left),
-		right: t.alloc(right),
-		key:   promoted,
+		pages: []uint64{t.alloc(left), t.alloc(right)},
+		keys:  [][]byte{promoted},
 	}
 }
 

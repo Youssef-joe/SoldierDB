@@ -113,11 +113,74 @@ func nodeUsed(node []byte) int {
 	return pos
 }
 
+// emptyNodeSize is the header plus the one child pointer that every node
+// carries. Each entry adds its own size on top.
+const emptyNodeSize = headerSize + 8
+
+// leafEntrySize is what one pair adds to a leaf: pointer, offset, two lengths,
+// key and value.
+func leafEntrySize(key, value []byte) int {
+	return 8 + 2 + 4 + len(key) + len(value)
+}
+
+// internalEntrySize is what one key adds to an internal node: pointer, offset,
+// length and key.
+func internalEntrySize(key []byte) int {
+	return 8 + 2 + 2 + len(key)
+}
+
+// leafCuts chooses where to divide an overfull leaf. It returns one or two
+// indexes; a page starts at each of them. at is the entry that was just
+// written.
+//
+// Dividing by entry count is not enough: with entries of mixed size one half
+// can still be larger than a page. So it takes the most even division by bytes
+// in which both halves fit. When there is none, the new entry gets a page of
+// its own. The entries before it and after it came out of one page, so each
+// side fits.
+func leafCuts(keys, values [][]byte, at int) []int {
+	total := 0
+	for i := range keys {
+		total += leafEntrySize(keys[i], values[i])
+	}
+	best, bestSize := 0, PageSize+1
+	left := 0
+	for cut := 1; cut < len(keys); cut++ {
+		left += leafEntrySize(keys[cut-1], values[cut-1])
+		if size := emptyNodeSize + max(left, total-left); size < bestSize {
+			best, bestSize = cut, size
+		}
+	}
+	if best > 0 {
+		return []int{best}
+	}
+	return []int{at, at + 1}
+}
+
+// internalCut chooses the key to promote out of an overfull internal node: the
+// one that crosses the middle by bytes. Neither side then holds more than half
+// of the entries' bytes, and a node overflows by at most two keys, so both
+// sides fit.
+func internalCut(keys [][]byte) int {
+	total := 0
+	for _, key := range keys {
+		total += internalEntrySize(key)
+	}
+	left := 0
+	for i, key := range keys {
+		left += internalEntrySize(key)
+		if 2*left > total {
+			return i
+		}
+	}
+	return len(keys) - 1
+}
+
 func buildLeaf(keys, values [][]byte) []byte {
 	nkeys := len(keys)
-	used := headerSize + 8*(nkeys+1) + 2*nkeys
+	used := emptyNodeSize
 	for i := range keys {
-		used += 4 + len(keys[i]) + len(values[i])
+		used += leafEntrySize(keys[i], values[i])
 	}
 	buf := make([]byte, used)
 	nodeSetHeader(buf, TypeLeaf, uint16(nkeys))
@@ -143,9 +206,9 @@ func buildInternal(keys [][]byte, ptrs []uint64) []byte {
 	if len(ptrs) != nkeys+1 {
 		panic("btree: internal node needs nkeys+1 pointers")
 	}
-	used := headerSize + 8*(nkeys+1) + 2*nkeys
+	used := emptyNodeSize
 	for _, key := range keys {
-		used += 2 + len(key)
+		used += internalEntrySize(key)
 	}
 	buf := make([]byte, used)
 	nodeSetHeader(buf, TypeInternal, uint16(nkeys))
