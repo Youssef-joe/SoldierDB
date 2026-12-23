@@ -46,9 +46,36 @@ var (
 	ErrClosed = errors.New("pager: closed")
 	// ErrTxActive is returned when a transaction is already in progress.
 	ErrTxActive = errors.New("pager: transaction already active")
+	// ErrLocked is returned when another handle, in this process or another,
+	// already has the file open.
+	ErrLocked = fsutil.ErrLocked
+	// ErrFailed is returned for every write after a commit failed at a point
+	// where the file may or may not hold it. Reopen the database to recover.
+	ErrFailed = errors.New("pager: an earlier commit failed, reopen the database")
 	// ErrNoTx is returned when a transaction operation is attempted outside one.
 	ErrNoTx = errors.New("pager: no active transaction")
 )
+
+// File is what the pager needs from its file. *os.File satisfies it through
+// osFile; tests pass a file that fails or loses writes at a chosen call.
+type File interface {
+	io.ReaderAt
+	io.WriterAt
+	Truncate(size int64) error
+	Sync() error
+	Size() (int64, error)
+	Close() error
+}
+
+type osFile struct{ *os.File }
+
+func (f osFile) Size() (int64, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
+}
 
 // Meta is the committed state of the database.
 type Meta struct {
@@ -64,7 +91,7 @@ type Meta struct {
 // package serializes access.
 type Pager struct {
 	mu   sync.Mutex
-	file *os.File
+	file File
 	path string
 
 	cache map[uint64][]byte
@@ -74,6 +101,8 @@ type Pager struct {
 	metaSlot int
 	closed   bool
 	noSync   bool
+	// failed is set when a commit fails after it may have reached the disk.
+	failed error
 
 	// freePrev holds pages that are free in the committed meta and may be
 	// reused right now. freeNew holds pages that became free during the
@@ -105,13 +134,34 @@ func Open(path string) (*Pager, error) {
 	return OpenWithOptions(path, Options{})
 }
 
-// OpenWithOptions opens or creates a database file with explicit options.
+// OpenWithOptions opens or creates a database file with explicit options. It
+// takes an exclusive lock on the file and holds it until Close: a second
+// handle would keep its own copy of the meta page and overwrite commits it
+// never saw.
 func OpenWithOptions(path string, opts Options) (*Pager, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return nil, err
 	}
+	if err := fsutil.Lock(f); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("pager: open %s: %w", path, err)
+	}
+	p, err := open(osFile{f}, path, opts)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return p, nil
+}
 
+// OpenFile opens or creates a database in an already open file. It takes no
+// lock and syncs no directory. On error the caller still owns f.
+func OpenFile(f File, opts Options) (*Pager, error) {
+	return open(f, "", opts)
+}
+
+func open(f File, path string, opts Options) (*Pager, error) {
 	p := &Pager{
 		file:   f,
 		path:   path,
@@ -119,50 +169,95 @@ func OpenWithOptions(path string, opts Options) (*Pager, error) {
 		dirty:  make(map[uint64]struct{}),
 		noSync: opts.NoSync,
 	}
-
-	info, err := f.Stat()
+	size, err := f.Size()
 	if err != nil {
-		f.Close()
 		return nil, err
 	}
-
-	if info.Size() == 0 {
+	fresh, err := p.isUnfinishedInit(size)
+	if err != nil {
+		return nil, err
+	}
+	if fresh {
 		if err := p.initFile(); err != nil {
-			f.Close()
 			return nil, err
 		}
 		// initFile synced the data, but the name for it is still only in the
-		// directory cache until the directory is synced too. An existing
-		// zero-length file lands here as well: a crash after the create but
-		// before initFile finished leaves exactly that, and its directory
-		// entry still needs the sync.
-		if !opts.NoSync {
+		// directory cache until the directory is synced too. A file left by a
+		// crash during creation lands here as well, and its directory entry
+		// still needs the sync.
+		if path != "" && !opts.NoSync {
 			if err := fsutil.SyncDir(path); err != nil {
-				f.Close()
 				return nil, err
 			}
 		}
 		return p, nil
 	}
 
-	if info.Size() < 2*PageSize || info.Size()%PageSize != 0 {
-		f.Close()
-		return nil, fmt.Errorf("%w: size %d", ErrCorrupt, info.Size())
+	// The size need not be a whole number of pages. A crash while a commit
+	// extends the file can leave a torn page at the end, and the committed meta
+	// page does not reference it.
+	if size < 2*PageSize {
+		return nil, fmt.Errorf("%w: size %d", ErrCorrupt, size)
 	}
-
 	if err := p.loadMeta(); err != nil {
-		f.Close()
+		return nil, err
+	}
+	if err := p.checkRoot(size); err != nil {
 		return nil, err
 	}
 	if err := p.loadFreeList(); err != nil {
-		f.Close()
 		return nil, err
 	}
 	return p, nil
 }
 
+// isUnfinishedInit reports whether the file is empty or was left by a crash
+// inside initFile. No commit can have happened in such a file, because initFile
+// syncs before it returns. Every byte must be zero or match what initFile
+// writes, so that a foreign or damaged file is reported and not overwritten.
+func (p *Pager) isUnfinishedInit(size int64) (bool, error) {
+	if size == 0 {
+		return true, nil
+	}
+	if size > 2*PageSize {
+		return false, nil
+	}
+	got := make([]byte, size)
+	if _, err := p.file.ReadAt(got, 0); err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	want := make([]byte, 2*PageSize)
+	encodeMeta(want[:PageSize], initialMeta)
+	whole := size == 2*PageSize
+	for i, b := range got {
+		if b != want[i] {
+			whole = false
+			if b != 0 {
+				return false, nil
+			}
+		}
+	}
+	return !whole, nil
+}
+
+// checkRoot rejects a root page that is outside the database or that the file
+// is too short to hold.
+func (p *Pager) checkRoot(size int64) error {
+	root := p.meta.Root
+	if root == 0 {
+		return nil
+	}
+	if root < 2 || root >= p.meta.PageCount || root >= uint64(size)/PageSize {
+		return fmt.Errorf("%w: root page %d out of range", ErrCorrupt, root)
+	}
+	return nil
+}
+
+// initialMeta describes an empty database: just the two meta pages.
+var initialMeta = Meta{PageCount: 2}
+
 func (p *Pager) initFile() error {
-	p.meta = Meta{TxID: 0, Root: 0, FreeHead: 0, PageCount: 2}
+	p.meta = initialMeta
 	p.metaSlot = 0
 
 	if err := p.writeMetaPage(0, p.meta); err != nil {
@@ -324,6 +419,9 @@ func (p *Pager) Begin() error {
 	if p.closed {
 		return ErrClosed
 	}
+	if p.failed != nil {
+		return fmt.Errorf("%w: %w", ErrFailed, p.failed)
+	}
 	if p.tx {
 		return ErrTxActive
 	}
@@ -357,6 +455,11 @@ func (p *Pager) Abort() {
 
 // Commit writes all dirty pages, persists the free list, then publishes a new
 // meta page and fsyncs it. The meta write is the atomic commit point.
+//
+// If a sync or the meta write fails, the file may or may not hold the new
+// commit, and retrying the sync proves nothing: the kernel may already have
+// dropped the pages. If the pager carried on from the old state it would reuse
+// pages that the new meta page references. So it refuses further writes.
 func (p *Pager) Commit() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -372,10 +475,12 @@ func (p *Pager) Commit() error {
 		return err
 	}
 
+	// Up to here only free pages were touched, so a failed write is harmless.
 	if err := p.flushDirty(); err != nil {
 		return err
 	}
 	if err := p.sync(); err != nil {
+		p.failed = err
 		return err
 	}
 
@@ -387,9 +492,11 @@ func (p *Pager) Commit() error {
 	}
 	slot := 1 - p.metaSlot
 	if err := p.writeMetaPage(slot, next); err != nil {
+		p.failed = err
 		return err
 	}
 	if err := p.sync(); err != nil {
+		p.failed = err
 		return err
 	}
 

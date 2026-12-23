@@ -39,7 +39,8 @@ type Options struct {
 	NoSync bool
 }
 
-// Open opens or creates a database file.
+// Open opens or creates a database file. The file is locked until Close, so a
+// second Open of it fails with pager.ErrLocked, in this process or another.
 func Open(path string) (*DB, error) {
 	return OpenWithOptions(path, Options{})
 }
@@ -47,6 +48,16 @@ func Open(path string) (*DB, error) {
 // OpenWithOptions opens or creates a database file with explicit options.
 func OpenWithOptions(path string, opts Options) (*DB, error) {
 	p, err := pager.OpenWithOptions(path, pager.Options{NoSync: opts.NoSync})
+	if err != nil {
+		return nil, err
+	}
+	return &DB{pager: p}, nil
+}
+
+// OpenFile opens or creates a database in an already open file. It exists for
+// fault-injection tests: it takes no file lock and syncs no directory.
+func OpenFile(f pager.File, opts Options) (*DB, error) {
+	p, err := pager.OpenFile(f, pager.Options{NoSync: opts.NoSync})
 	if err != nil {
 		return nil, err
 	}

@@ -240,9 +240,9 @@ func (db *DB) View(fn func(tx *Tx) error) error {
 	if err != nil {
 		return err
 	}
-	err = fn(tx)
-	tx.Rollback()
-	return err
+	// Deferred, so a panic in fn releases the lock too.
+	defer tx.Rollback()
+	return fn(tx)
 }
 
 // Update runs fn in a writable transaction. If fn returns nil, all buffered
@@ -253,8 +253,9 @@ func (db *DB) Update(fn func(tx *Tx) error) error {
 	if err != nil {
 		return err
 	}
+	// A no-op after Commit. Deferred, so a panic in fn releases the lock too.
+	defer tx.Rollback()
 	if err := fn(tx); err != nil {
-		tx.Rollback()
 		return err
 	}
 	return tx.Commit()
@@ -274,6 +275,10 @@ func (tx *Tx) commit() error {
 	if err := tx.db.pager.Begin(); err != nil {
 		return err
 	}
+	// A no-op after a successful commit. Deferred, so that neither an error nor
+	// a panic leaves the pager inside a transaction.
+	defer tx.db.pager.Abort()
+
 	tree := tx.db.treeAt(tx.root)
 	for _, key := range keys {
 		w := tx.writes[key]
@@ -282,13 +287,11 @@ func (tx *Tx) commit() error {
 			continue
 		}
 		if err := tree.Insert([]byte(key), w.value); err != nil {
-			tx.db.pager.Abort()
 			return err
 		}
 	}
 	tx.db.pager.SetRoot(tree.Root())
 	if err := tx.db.pager.Commit(); err != nil {
-		tx.db.pager.Abort()
 		return fmt.Errorf("db: commit: %w", err)
 	}
 	return nil
