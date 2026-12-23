@@ -66,4 +66,6 @@ Every `char *` returned by the API is allocated with `malloc`. Release it with
 rolls back any open transaction.
 
 Calls on the same database handle are serialized by the library. Separate
-handles may be used from separate threads.
+handles may be used from separate threads, but each needs its own file: opening
+a file locks it, and a second `soldierdb_open` of it fails with "database is
+locked by another handle". Share one handle between threads instead.

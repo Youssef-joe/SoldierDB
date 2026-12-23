@@ -92,7 +92,11 @@ func soldierdb_open(path *C.char, errOut **C.char) C.uint64_t {
 		setError(errOut, "soldierdb_open: path is NULL")
 		return 0
 	}
-	engine, err := sql.Open(C.GoString(path))
+	var engine *sql.Engine
+	err := guard(func() (err error) {
+		engine, err = sql.Open(C.GoString(path))
+		return err
+	})
 	if err != nil {
 		setError(errOut, err.Error())
 		return 0
@@ -106,8 +110,8 @@ func soldierdb_open(path *C.char, errOut **C.char) C.uint64_t {
 func soldierdb_close(h C.uint64_t) {
 	if entry := unregisterEngine(h); entry != nil {
 		entry.mu.Lock()
-		_ = entry.engine.Close()
-		entry.mu.Unlock()
+		defer entry.mu.Unlock()
+		_ = guard(entry.engine.Close)
 	}
 }
 
@@ -131,8 +135,12 @@ func soldierdb_exec(h C.uint64_t, query *C.char, out *C.uint64_t, errOut **C.cha
 		setError(errOut, "soldierdb_exec: invalid database handle")
 		return 0
 	}
+	var res *sql.Result
 	engine.mu.Lock()
-	res, err := engine.engine.Exec(C.GoString(query))
+	err := guard(func() (err error) {
+		res, err = engine.engine.Exec(C.GoString(query))
+		return err
+	})
 	engine.mu.Unlock()
 	if err != nil {
 		setError(errOut, err.Error())
