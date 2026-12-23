@@ -19,25 +19,9 @@ type knownIssue struct {
 // knownIssues is the only place that ties findings to upstream issues.
 // Remove an entry when its issue is closed, so that the problem counts as
 // new if it comes back.
-var knownIssues = []knownIssue{
-	{
-		Issue: "#2",
-		Kind:  FindingPanic,
-		Match: "pager: page data too large",
-		CodeLocation: "engine/btree/tree.go Tree.insertLeaf and Tree.insertInternal split an overfull node at len(keys)/2 by entry count, " +
-			"so one half can still exceed the page; engine/pager/pager.go Pager.Put then panics on data larger than PageSize. " +
-			"engine/db/tx.go Tx.commit does not call pager.Abort when this happens, which leaves the pager transaction open " +
-			"(the \"transaction already active\" error on the next write).",
-	},
-	{
-		// A file whose size is not a whole number of pages: the torn
-		// trailing page.
-		Issue:        "#5",
-		Kind:         FindingInvariant,
-		Match:        "pager: corrupt or incompatible database file: size ",
-		CodeLocation: "engine/pager/pager.go Open rejects a file whose size is not a multiple of the page size instead of ignoring the torn trailing page.",
-	},
-}
+//
+// It is empty while no open issue shows up in the stress run.
+var knownIssues []knownIssue
 
 // matchKnownIssue returns the known issue that a finding of this kind with
 // this detail text belongs to.

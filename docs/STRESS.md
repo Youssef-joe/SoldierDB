@@ -77,8 +77,9 @@ range up to 60 s), merged after the run.
 - One process on one machine. Other operating systems, file systems and disks
   can behave differently around fsync.
 - SIGKILL is a process crash. The OS page cache survives it, so power loss,
-  kernel crashes and disks that drop or reorder writes are not covered; that
-  needs fault injection at the fsync and write level (#10). `crash-recovery`
+  kernel crashes and disks that drop or reorder writes are not covered here.
+  `engine/db/crash_injection_test.go` covers them on a simulated disk: it
+  crashes at every write and sync, and checks lost, reordered and torn writes. `crash-recovery`
   therefore says nothing about fsync or the write order of a commit (data,
   fsync, meta, fsync): it passes with fsync switched off too. It checks the
   copy-on-write discipline and the meta-page switch, and fails when a commit

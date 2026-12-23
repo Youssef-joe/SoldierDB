@@ -11,7 +11,20 @@ const (
 	unrelatedPanic     = "panic: btree: unknown node type 0"
 )
 
+// withKnownIssues fills the table for one test. #2 and #5 are fixed, but they
+// are real examples of how a finding is matched.
+func withKnownIssues(t *testing.T) {
+	t.Helper()
+	saved := knownIssues
+	t.Cleanup(func() { knownIssues = saved })
+	knownIssues = []knownIssue{
+		{Issue: "#2", Kind: FindingPanic, Match: "pager: page data too large", CodeLocation: "engine/btree/tree.go"},
+		{Issue: "#5", Kind: FindingInvariant, Match: "pager: corrupt or incompatible database file: size ", CodeLocation: "engine/pager/pager.go"},
+	}
+}
+
 func TestMatchKnownIssueNeedsKindAndText(t *testing.T) {
+	withKnownIssues(t)
 	known, ok := matchKnownIssue(FindingPanic, splitOverflowPanic)
 	if !ok || known.Issue != "#2" {
 		t.Fatalf("split overflow panic: got %q, %v; want #2", known.Issue, ok)
@@ -47,6 +60,7 @@ func reportPanics(t *testing.T, details ...string) ScenarioResult {
 }
 
 func TestSizeChurnLabelsOnlyTheSplitOverflowAsKnown(t *testing.T) {
+	withKnownIssues(t)
 	result := reportPanics(t, splitOverflowPanic, unrelatedPanic, splitOverflowPanic)
 	if len(result.Findings) != 3 {
 		t.Fatalf("got %d findings, want 3", len(result.Findings))
@@ -69,6 +83,7 @@ func TestSizeChurnLabelsOnlyTheSplitOverflowAsKnown(t *testing.T) {
 }
 
 func TestSizeChurnHeadlineCountsKnownAndOtherPanicsApart(t *testing.T) {
+	withKnownIssues(t)
 	cases := []struct {
 		details []string
 		want    string
@@ -96,6 +111,7 @@ func findingScenario(name string, details ...string) Scenario {
 }
 
 func TestScenarioWithOnlyKnownFindingsDoesNotFailTheRun(t *testing.T) {
+	withKnownIssues(t)
 	clean := Scenario{Name: "clean", Title: "clean", Run: func(env *Env) error { return nil }}
 	results := testRunner(t, tinyProfile()).Run([]Scenario{
 		clean,
@@ -133,6 +149,7 @@ func TestScenarioWithOnlyKnownFindingsDoesNotFailTheRun(t *testing.T) {
 // Findings past the storage cap are counted too, so one unknown finding
 // among many known ones still fails the scenario.
 func TestKnownStatusCountsFindingsThatWereNotStored(t *testing.T) {
+	withKnownIssues(t)
 	details := make([]string, 0, maxStoredFindings+6)
 	for len(details) < maxStoredFindings+5 {
 		details = append(details, splitOverflowPanic)

@@ -46,25 +46,25 @@ place. `go test -race ./...`, `go vet`, `make ctest`, `make rust` and
 - [x] Extra: `VECTOR(n)` columns with brute-force distance search
       ([docs/VECTOR.md](docs/VECTOR.md))
 
-Known limits today: one process per file, a single writer, every query is a
+Known limits today: one handle per file (enforced by a lock), a single writer, every query is a
 full scan, no joins or subqueries, and no WAL (shadow paging only).
 
 ## Phase 1: Correctness hardening (next)
 
 Fix the verified defects before adding features.
 
-- [ ] Split B+tree nodes by bytes, not entry count; no panic on valid
+- [x] Split B+tree nodes by bytes, not entry count; no panic on valid
       input; abort the pager tx on any commit failure; recover panics in
       `capi` (#2)
 - [ ] Statement-level rollback (savepoints) inside explicit transactions (#3)
 - [ ] Checked INTEGER arithmetic, SUM, ABS and auto-rowid (#4)
-- [ ] Tolerate a torn trailing page on open; validate meta `Root`/`PageCount` (#5)
+- [x] Tolerate a torn trailing page on open; validate meta `Root`/`PageCount` (#5)
 - [ ] Propagate row-decode errors from `SELECT` (#6)
-- [ ] Exclusive file lock so a second handle can't lose writes (#1)
+- [x] Exclusive file lock so a second handle can't lose writes (#1)
 - [ ] Goroutine-safe `Engine`, or a per-session API (#7)
 - [ ] Property and fuzz tests: random key/value sizes up to the maximums,
       `go test -fuzz` on the parser and row decoder (#9)
-- [ ] Crash-injection test harness: kill or truncate at every write and
+- [x] Crash-injection test harness: kill or truncate at every write and
       fsync point, then reopen and check against the `kv.MemoryStore` oracle (#10)
 - [ ] fsync the parent directory when creating a new database file (#11)
 

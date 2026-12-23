@@ -109,6 +109,13 @@ LIMIT 10;
   the first meta pages are written, and `kv.SaveData2` does the same after its
   temp-file rename, so the directory entry is durable too and the file cannot
   come back nameless after a power cut.
+- If a sync fails, the handle refuses further writes until the file is
+  reopened, because the disk may or may not hold that commit.
+- Opening a file locks it. A second handle fails with `ErrLocked` instead of
+  overwriting commits it never saw.
+- `engine/db/crash_injection_test.go` crashes a workload at every write and sync
+  on a simulated disk that loses, reorders and tears writes, and checks that
+  each result reopens to the last acknowledged commit or the one in flight.
 - The tree never overwrites a page reachable from a committed root
   (copy-on-write), and freed pages are recycled through a persistent free list.
 - Transactions buffer writes and publish them in a single atomic commit.

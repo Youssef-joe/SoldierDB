@@ -53,8 +53,8 @@ func sizeChurnScenario() Scenario {
 	}
 }
 
-// churnSplitIssue is the split overflow, the one panic this scenario is
-// known to run into.
+// churnSplitIssue is the split overflow, the one panic this scenario ran into
+// before it was fixed. It is described only while knownIssues lists it.
 const churnSplitIssue = "#2"
 
 // churnHeadline counts the split-overflow panics apart from all others, so
