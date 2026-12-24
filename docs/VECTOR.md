@@ -60,7 +60,8 @@ database that is written to all the time. The price is slower inserts.
 ### How it is stored
 
 Every node and every list of links is a key in the same B+tree as the tables (see
-`engine/sql/hnsw.go`). A search reads only the nodes that it visits. Nothing has to
+`engine/sql/hnsw.go`). Each node keeps a link to and from an older one, its parent, so
+that no part of the graph can become unreachable; `PRAGMA integrity_check` verifies it. A search reads only the nodes that it visits. Nothing has to
 be loaded or rebuilt on open, and the index takes part in transactions, snapshots
 and crash recovery like any row.
 
@@ -90,54 +91,60 @@ a filter always returns `k` rows if there are that many, and never silently fewe
 
 ## Measurements
 
-Clustered random vectors: 10000 vectors, 128 dimensions, 100 queries, m = 16, ef_construction = 100, built in 5.1 s.
-Intel Core i9-9980HK, one query at a time, everything in the page cache.
+The small SIFT set from the [TEXMEX collection](http://corpus-texmex.irisa.fr/): 10,000
+descriptors of images with 128 dimensions, and 100 queries. `m = 16`,
+`ef_construction = 100`, built in 5.6 s. Measured by the workflow *Vector benchmark* on
+a GitHub runner, one query at a time, with all pages in memory.
 
 | Search | recall@10 | p50 | p99 | pages read |
 | --- | ---: | ---: | ---: | ---: |
-| exact | 1.000 | 14.16 ms | 19.81 ms | 2539 |
-| hnsw, ef_search = 10 | 0.863 | 0.29 ms | 0.72 ms | 778 |
-| hnsw, ef_search = 20 | 0.947 | 0.45 ms | 1.09 ms | 1020 |
-| hnsw, ef_search = 40 | 0.986 | 0.57 ms | 1.18 ms | 1344 |
-| hnsw, ef_search = 64 | 0.996 | 0.69 ms | 1.99 ms | 1634 |
-| hnsw, ef_search = 100 | 1.000 | 0.90 ms | 2.50 ms | 1990 |
-| hnsw, ef_search = 200 | 1.000 | 1.54 ms | 3.05 ms | 3373 |
-| hnsw, ef_search = 400 | 1.000 | 3.10 ms | 4.29 ms | 6018 |
+| exact | 1.000 | 21.00 ms | 24.79 ms | 2539 |
+| hnsw, ef_search = 10 | 0.949 | 0.51 ms | 0.81 ms | 1092 |
+| hnsw, ef_search = 20 | 0.986 | 0.67 ms | 1.17 ms | 1459 |
+| hnsw, ef_search = 40 | 0.998 | 1.04 ms | 1.75 ms | 2110 |
+| hnsw, ef_search = 64 | 1.000 | 1.26 ms | 2.05 ms | 2776 |
+| hnsw, ef_search = 100 | 1.000 | 1.74 ms | 2.37 ms | 3634 |
+| hnsw, ef_search = 200 | 1.000 | 2.74 ms | 3.81 ms | 5624 |
+| hnsw, ef_search = 400 | 1.000 | 4.37 ms | 5.61 ms | 8814 |
 
 With filters (`exact` calculates the distance of every matching row):
 
 | Filter, ef_search = 64 | recall@10 | p50 | p99 | pages read |
 | --- | ---: | ---: | ---: | ---: |
-| 1% of the rows, indexed, exact | 1.000 | 0.19 ms | 0.39 ms | 290 |
-| 1% of the rows, indexed | 1.000 | 0.15 ms | 0.44 ms | 293 |
-| 1% of the rows, no index, exact | 1.000 | 6.65 ms | 8.22 ms | 2539 |
-| 1% of the rows, no index | 0.996 | 8.16 ms | 17.23 ms | 10382 |
-| 10% of the rows, indexed, exact | 1.000 | 1.79 ms | 3.14 ms | 3040 |
-| 10% of the rows, indexed | 0.998 | 2.48 ms | 4.59 ms | 6245 |
-| 10% of the rows, no index, exact | 1.000 | 8.06 ms | 9.68 ms | 2539 |
-| 10% of the rows, no index | 0.998 | 1.54 ms | 3.98 ms | 3214 |
-| 50% of the rows, indexed, exact | 1.000 | 9.81 ms | 15.35 ms | 15173 |
-| 50% of the rows, indexed | 0.995 | 1.49 ms | 3.26 ms | 4665 |
+| 1% of the rows, indexed, exact | 1.000 | 0.25 ms | 0.55 ms | 290 |
+| 1% of the rows, indexed | 1.000 | 0.24 ms | 0.44 ms | 293 |
+| 1% of the rows, no index, exact | 1.000 | 8.30 ms | 11.33 ms | 2539 |
+| 1% of the rows, no index | 1.000 | 9.83 ms | 18.59 ms | 11444 |
+| 10% of the rows, indexed, exact | 1.000 | 2.63 ms | 3.53 ms | 3040 |
+| 10% of the rows, indexed | 0.999 | 3.85 ms | 6.56 ms | 8190 |
+| 10% of the rows, no index, exact | 1.000 | 9.70 ms | 11.54 ms | 2539 |
+| 10% of the rows, no index | 0.999 | 2.59 ms | 4.87 ms | 5159 |
+| 50% of the rows, indexed, exact | 1.000 | 13.33 ms | 14.46 ms | 15173 |
+| 50% of the rows, indexed | 0.999 | 2.49 ms | 3.52 ms | 5807 |
 
 What to take from it:
 
-- The default width finds 99.6 % of the true neighbours in about a twentieth of the
-  time. The time of the exact search grows with the table, that of the index hardly.
+- The default width finds the same ten rows as the exact search in about a
+  seventeenth of the time. The time of the exact search grows with the table, that of
+  the index hardly.
 - Filtering first wins for small results, filtering afterwards for large ones. In
   the middle, at 10 % with an index, the exact search is on par.
 - A selective filter without an index is the worst case: the graph search finds out
   only by trying that a scan would have been as fast. Index the filter column.
 
-Random clusters are easier than real embeddings, so measure with your own data:
+Ten thousand vectors are few, and recall depends on the data. Measure with your own:
 
 ```sh
-go run ./cmd/vecbench                    # the tables above
+go run ./cmd/vecbench                    # clustered random vectors, no download
 go run ./cmd/vecbench -base sift_base.fvecs -query sift_query.fvecs -n 100000
 ```
 
-The second form reads the files of the [TEXMEX collection](http://corpus-texmex.irisa.fr/)
-(SIFT and GIST). The workflow *Vector benchmark* runs it on the small SIFT set.
-
+The random vectors are easier in one way that matters. They come in random order,
+while the descriptors of one image follow each other. An earlier version of the index
+had perfect recall on the random vectors, but 2 of the 100 SIFT queries found no
+true neighbour, at any `ef_search`: the walk through the upper layers ended in the
+wrong region. Now it takes 16 nodes along instead of the one in the paper
+(`descentWidth` in `engine/sql/hnsw.go`).
 
 ## Further reading
 
