@@ -1,0 +1,30 @@
+# Measures vector search on real data: the small SIFT set (10,000 descriptors of
+# images with 128 dimensions, 5 MB). The tables are in the summary of the run.
+# Hosted runners differ in speed, so compare recall between runs, not milliseconds.
+name: Vector benchmark
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [engine/sql/hnsw.go, cmd/vecbench/**, .github/workflows/vector-benchmark.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  sift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod, cache: false }
+      - name: Download the vectors
+        run: |
+          mkdir data
+          curl -fsS --retry 3 --max-time 300 -o data/sift.tar.gz \
+            ftp://ftp.irisa.fr/local/texmex/corpus/siftsmall.tar.gz
+          tar xzf data/sift.tar.gz -C data
+      - name: Measure
+        run: |
+          go run ./cmd/vecbench -base data/siftsmall/siftsmall_base.fvecs \
+            -query data/siftsmall/siftsmall_query.fvecs | tee -a "$GITHUB_STEP_SUMMARY"

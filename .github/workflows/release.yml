@@ -1,0 +1,108 @@
+# Builds the files of a release. A tag vX.Y.Z also creates the release, as a draft
+# that a maintainer checks and publishes. Changes to the packaging are tried out in
+# their pull request.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [scripts/release/**, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod, cache: false }
+      - name: The tag matches internal/version and the changelog
+        run: |
+          version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/version/version.go)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME, but internal/version says $version" >&2
+            exit 1
+          fi
+          grep -q "^version = \"$version\"" clients/rust/Cargo.toml
+          test -n "$(scripts/release/package.sh notes)"
+      - run: go test ./...
+
+  programs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod, cache: false }
+      - run: scripts/release/package.sh programs
+      - uses: actions/upload-artifact@v4
+        with: { name: programs, path: build/release/* }
+
+  # On the oldest Ubuntu that has a runner: the library then works with the C
+  # library of that and all later systems.
+  library:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod, cache: false }
+      - run: scripts/release/package.sh library
+      - uses: actions/upload-artifact@v4
+        with: { name: "library-${{ matrix.os }}", path: build/release/* }
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [test, programs, library]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - run: |
+          (cd files && sha256sum -- * > checksums.txt && cat checksums.txt)
+          scripts/release/package.sh notes > notes.md
+          gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag \
+            --title "SoldierDB $GITHUB_REF_NAME" --notes-file notes.md
+
+  # Hosted macOS runners can take long to become free. The draft does not wait for
+  # them: this job adds its files afterwards.
+  library-macos:
+    if: github.event_name != 'pull_request'
+    needs: [test]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod, cache: false }
+      - run: |
+          scripts/release/package.sh library arm64
+          scripts/release/package.sh library amd64
+      - uses: actions/upload-artifact@v4
+        with: { name: library-macos, path: build/release/* }
+
+  draft-macos:
+    needs: [draft, library-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: library-macos, path: files }
+      - run: |
+          cd files
+          sha256sum -- * > more.txt
+          gh release download "$GITHUB_REF_NAME" -p checksums.txt
+          cat more.txt >> checksums.txt && rm more.txt
+          gh release upload "$GITHUB_REF_NAME" -- * --clobber
