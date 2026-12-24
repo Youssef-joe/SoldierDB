@@ -97,7 +97,7 @@ Done: PostgreSQL protocol (#29), passwords, TLS and limits (#30), prepared state
 
 ## Phase 7: Tooling
 
-- [ ] Run the tests on Windows (#73) `good first issue`
+- [x] Run the tests on Windows (#73) `good first issue`
 
 Done: Rename (#8), CI (#32), benchmarks (#33), versioned format and ABI (#34), binary
 releases (#35).

@@ -149,7 +149,8 @@ func resolveDBPath(explicit string) (string, error) {
 		}
 		path = filepath.Join(home, ".soldierdb", "soldierdb.db")
 	}
-	if strings.HasPrefix(path, "~"+string(filepath.Separator)) {
+	// Windows accepts both separators, so ~/ has to work there as well as ~\.
+	if len(path) > 1 && path[0] == '~' && os.IsPathSeparator(path[1]) {
 		if home, err := os.UserHomeDir(); err == nil {
 			path = filepath.Join(home, path[2:])
 		}

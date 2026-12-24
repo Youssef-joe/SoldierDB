@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -179,6 +180,12 @@ func TestWALIsRecoveredWithoutTheOption(t *testing.T) {
 }
 
 func TestGroupCommitSharesSyncs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Windows runs one operation at a time on a file handle opened by
+		// os.OpenFile. A write to the log waits for the running sync, so no
+		// commit can join the next one. Commits are still durable.
+		t.Skip("a sync blocks writes to the same file handle on Windows")
+	}
 	database, err := OpenWithOptions(filepath.Join(t.TempDir(), "group.db"), Options{WAL: true})
 	if err != nil {
 		t.Fatal(err)
