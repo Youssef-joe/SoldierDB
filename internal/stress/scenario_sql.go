@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Youssef-joe/SoldierDB/engine/db"
@@ -44,11 +43,11 @@ func sqlScenario() Scenario {
 		Name:   "sql-mixed",
 		Title:  "SQL statements from several clients",
 		Proves: "SQL inserts, updates, deletes, queries and transactions give the same answers as a simple reference copy.",
-		Description: "Several clients send an interleaved stream of SQL to one table: inserts (some with a key that already exists), " +
+		Description: "Several clients send SQL to one database at the same time: inserts (some with a key that already exists), " +
 			"updates of single rows and ranges, deletes, single-row lookups, totals (COUNT and SUM), and groups of statements wrapped " +
 			"in BEGIN…COMMIT or BEGIN…ROLLBACK. A plain in-memory copy of the table is updated alongside and every answer is checked " +
-			"against it. The SQL engine is documented as not yet safe for concurrent calls (roadmap #7), so the harness lets one statement " +
-			"(or one whole BEGIN…COMMIT block) run at a time.",
+			"against it. Every client has a session and a table of its own and nothing keeps the clients from running at the same time, so a " +
+			"statement that ends up in another client's transaction, or a conflict between tables that have nothing in common, is a failure.",
 		Verified: []string{
 			"Every statement reports the right number of affected rows.",
 			"Lookups, COUNT and SUM always match the reference copy.",
@@ -79,15 +78,15 @@ type sqlUndo struct {
 	existed bool
 }
 
-// sqlShared is the engine plus its reference model. The mutex serialises all
-// Exec calls because sql.Engine is not safe for concurrent use.
+// sqlShared is one client: a session, a table that no other client uses, and the
+// reference copy of that table.
 type sqlShared struct {
-	env    *Env
-	mu     sync.Mutex
-	engine *sql.Engine
-	rows   map[int64]sqlRow
-	rowCap int
-	maxID  int64
+	env     *Env
+	session *sql.Session
+	table   string
+	rows    map[int64]sqlRow
+	rowCap  int
+	maxID   int64
 	// undo is non-nil while a BEGIN block is open.
 	undo []sqlUndo
 	inTx bool
@@ -101,28 +100,34 @@ func runSQL(env *Env) error {
 	if err != nil {
 		return err
 	}
-	shared := &sqlShared{env: env, engine: engine, rows: map[int64]sqlRow{}, rowCap: profile.SQLRowCap, maxID: int64(2 * profile.SQLRowCap)}
-	if err := shared.preload(env.RNG(999)); err != nil {
-		engine.Close()
-		return err
+	rowCap := max(profile.SQLRowCap/profile.SQLWorkers, 20)
+	clients := make([]*sqlShared, profile.SQLWorkers)
+	for index := range clients {
+		session := engine.NewSession()
+		session.SetConcurrent(true)
+		clients[index] = &sqlShared{
+			env: env, session: session, table: fmt.Sprintf("items_%d", index),
+			rows: map[int64]sqlRow{}, rowCap: rowCap, maxID: int64(2 * rowCap),
+		}
+		if err := clients[index].preload(env.RNG(uint64(900 + index))); err != nil {
+			engine.Close()
+			return err
+		}
 	}
 	env.Configure(
 		ConfigItem{"Clients", strconv.Itoa(profile.SQLWorkers)},
-		ConfigItem{"Table", "items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, qty INTEGER NOT NULL, tag TEXT)"},
-		ConfigItem{"Rows", fmt.Sprintf("up to %d, ids 1–%d, starts with %d", profile.SQLRowCap, shared.maxID, len(shared.rows))},
-		ConfigItem{"Concurrency", "calls serialised by the harness (sql.Engine is not goroutine-safe yet, #7); a BEGIN block holds the lock until COMMIT or ROLLBACK"},
+		ConfigItem{"Tables", "one per client (id INTEGER PRIMARY KEY, name TEXT NOT NULL, qty INTEGER NOT NULL, tag TEXT), with an index on tag"},
+		ConfigItem{"Rows", fmt.Sprintf("up to %d per table, ids 1–%d, starts with %d", rowCap, clients[0].maxID, len(clients[0].rows))},
+		ConfigItem{"Concurrency", "a session per client; BEGIN starts a concurrent transaction"},
 		ConfigItem{"Durability", syncLabel(false)},
 		ConfigItem{"Duration", formatDuration(profile.Duration)},
 	)
-	env.Note("Method note: sql.Engine is documented as not goroutine-safe yet (roadmap #7), so the harness serialises Exec calls with its own lock; "+
-		"this is a workaround for a known limitation, not a finding. Every statement, including SELECT, currently runs inside a write transaction "+
-		"and scans the whole table (roadmap #24 and #19), so throughput here reflects one statement at a time over up to %d rows.", profile.SQLRowCap)
 
 	meter := env.NewMeter(sqlOpNames...)
 	var workers []Worker
-	for client := range profile.SQLWorkers {
-		rng := env.RNG(uint64(client))
-		workers = append(workers, func(ctx context.Context) { shared.client(ctx, rng, meter.Worker()) })
+	for index, client := range clients {
+		rng := env.RNG(uint64(index))
+		workers = append(workers, func(ctx context.Context) { client.run(ctx, rng, meter.Worker()) })
 	}
 	env.Phase(profile.Duration, workers...)
 	env.FinishMeter(meter, "", true)
@@ -131,8 +136,10 @@ func runSQL(env *Env) error {
 		// The engine may hold its lock after a panic; do not touch it again.
 		return nil
 	}
-	shared.compareTable("the concurrent run")
-	if err := shared.engine.Close(); err != nil {
+	for _, client := range clients {
+		client.compareTable("the concurrent run")
+	}
+	if err := engine.Close(); err != nil {
 		env.Unexpected("Closing the SQL database failed.", err)
 		return nil
 	}
@@ -141,9 +148,14 @@ func runSQL(env *Env) error {
 		env.Unexpected("The SQL database could not be opened again after a clean close.", err)
 		return nil
 	}
-	shared.engine = reopened
-	shared.compareTable("closing and reopening the file")
-	shared.checkAggregate(nil)
+	for _, client := range clients {
+		client.session = reopened.NewSession()
+		client.compareTable("closing and reopening the file")
+		client.checkAggregate(nil)
+	}
+	if problems, err := reopened.Check(); err != nil || len(problems) > 0 {
+		env.Violation("The integrity check found problems after the run.", "%v\n%s", err, strings.Join(problems, "\n"))
+	}
 	stats := dbStats(reopened.DB(), path)
 	env.Update(func(result *ScenarioResult) { result.DB = stats })
 	reopened.Close()
@@ -151,7 +163,8 @@ func runSQL(env *Env) error {
 }
 
 func (shared *sqlShared) preload(rng *rand.Rand) error {
-	if _, err := shared.engine.Exec(`CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, qty INTEGER NOT NULL, tag TEXT)`); err != nil {
+	if _, err := shared.session.Exec(fmt.Sprintf(`CREATE TABLE %[1]s (id INTEGER PRIMARY KEY, name TEXT NOT NULL, qty INTEGER NOT NULL, tag TEXT);
+		CREATE INDEX %[1]s_tag ON %[1]s (tag)`, shared.table)); err != nil {
 		return fmt.Errorf("create table: %w", err)
 	}
 	target := shared.rowCap / 2
@@ -164,7 +177,7 @@ func (shared *sqlShared) preload(rng *rand.Rand) error {
 			values = append(values, fmt.Sprintf("(%d, %s, %d, %s)", id, sql.TextValue(row.name).Literal(), row.qty, tagLiteral(row.tag)))
 			shared.rows[id] = row
 		}
-		if _, err := shared.engine.Exec("INSERT INTO items VALUES " + strings.Join(values, ", ")); err != nil {
+		if _, err := shared.session.Exec("INSERT INTO " + shared.table + " VALUES " + strings.Join(values, ", ")); err != nil {
 			return fmt.Errorf("preload: %w", err)
 		}
 	}
@@ -192,10 +205,9 @@ func tagLiteral(tag string) string {
 	return sql.TextValue(tag).Literal()
 }
 
-func (shared *sqlShared) client(ctx context.Context, rng *rand.Rand, meter *WorkerMeter) {
+func (shared *sqlShared) run(ctx context.Context, rng *rand.Rand, meter *WorkerMeter) {
 	for ctx.Err() == nil {
 		roll := rng.IntN(100)
-		shared.mu.Lock()
 		var ok bool
 		switch {
 		case roll < 8:
@@ -209,7 +221,6 @@ func (shared *sqlShared) client(ctx context.Context, rng *rand.Rand, meter *Work
 		default:
 			ok = shared.randomWrite(rng, meter)
 		}
-		shared.mu.Unlock()
 		if !ok {
 			return
 		}
@@ -219,7 +230,7 @@ func (shared *sqlShared) client(ctx context.Context, rng *rand.Rand, meter *Work
 // exec runs one statement and records its latency.
 func (shared *sqlShared) exec(meter *WorkerMeter, op int, statement string) (*sql.Result, error) {
 	start := time.Now()
-	result, err := shared.engine.Exec(statement)
+	result, err := shared.session.Exec(statement)
 	if meter != nil {
 		meter.Since(op, start, err != nil && op != sqlOpInsertDuplicate)
 	}
@@ -257,7 +268,7 @@ func (shared *sqlShared) insert(rng *rand.Rand, meter *WorkerMeter) bool {
 		return shared.deleteOne(rng, meter)
 	}
 	row := randomRow(rng, id)
-	statement := fmt.Sprintf("INSERT INTO items (id, name, qty, tag) VALUES (%d, %s, %d, %s)", id, sql.TextValue(row.name).Literal(), row.qty, tagLiteral(row.tag))
+	statement := fmt.Sprintf("INSERT INTO %s (id, name, qty, tag) VALUES (%d, %s, %d, %s)", shared.table, id, sql.TextValue(row.name).Literal(), row.qty, tagLiteral(row.tag))
 	op := sqlOpInsert
 	if exists {
 		op = sqlOpInsertDuplicate
@@ -284,7 +295,7 @@ func (shared *sqlShared) updateOne(rng *rand.Rand, meter *WorkerMeter) bool {
 	id := shared.randomID(rng)
 	delta := int64(rng.IntN(21) - 10)
 	name := fmt.Sprintf("renamed-%d", rng.IntN(1000))
-	statement := fmt.Sprintf("UPDATE items SET qty = qty + %d, name = %s WHERE id = %d", delta, sql.TextValue(name).Literal(), id)
+	statement := fmt.Sprintf("UPDATE %s SET qty = qty + %d, name = %s WHERE id = %d", shared.table, delta, sql.TextValue(name).Literal(), id)
 	result, err := shared.exec(meter, sqlOpUpdate, statement)
 	if err != nil {
 		shared.env.Unexpected("An UPDATE failed.", fmt.Errorf("%s: %w", statement, err))
@@ -307,7 +318,7 @@ func (shared *sqlShared) updateRange(rng *rand.Rand, meter *WorkerMeter) bool {
 	low := shared.randomID(rng)
 	high := low + 1 + rng.Int64N(sqlMaxRangeWidth)
 	tag := fmt.Sprintf("r%d", rng.IntN(5))
-	statement := fmt.Sprintf("UPDATE items SET tag = '%s' WHERE id >= %d AND id < %d", tag, low, high)
+	statement := fmt.Sprintf("UPDATE %s SET tag = '%s' WHERE id >= %d AND id < %d", shared.table, tag, low, high)
 	result, err := shared.exec(meter, sqlOpUpdateRange, statement)
 	if err != nil {
 		shared.env.Unexpected("A range UPDATE failed.", fmt.Errorf("%s: %w", statement, err))
@@ -328,7 +339,7 @@ func (shared *sqlShared) updateRange(rng *rand.Rand, meter *WorkerMeter) bool {
 
 func (shared *sqlShared) deleteOne(rng *rand.Rand, meter *WorkerMeter) bool {
 	id := shared.randomID(rng)
-	statement := fmt.Sprintf("DELETE FROM items WHERE id = %d", id)
+	statement := fmt.Sprintf("DELETE FROM %s WHERE id = %d", shared.table, id)
 	result, err := shared.exec(meter, sqlOpDelete, statement)
 	if err != nil {
 		shared.env.Unexpected("A DELETE failed.", fmt.Errorf("%s: %w", statement, err))
@@ -357,7 +368,7 @@ func (shared *sqlShared) checkPoint(rng *rand.Rand, meter *WorkerMeter) bool {
 
 // verifyRow selects one row by id and compares it with the reference.
 func (shared *sqlShared) verifyRow(id int64, meter *WorkerMeter) bool {
-	statement := fmt.Sprintf("SELECT id, name, qty, tag FROM items WHERE id = %d", id)
+	statement := fmt.Sprintf("SELECT id, name, qty, tag FROM %s WHERE id = %d", shared.table, id)
 	result, err := shared.exec(meter, sqlOpSelectPoint, statement)
 	if err != nil {
 		shared.env.Unexpected("A SELECT failed.", fmt.Errorf("%s: %w", statement, err))
@@ -396,7 +407,7 @@ func rowFromValues(values []sql.Value) sqlRow {
 
 // checkAggregate compares COUNT(*) and SUM(qty) with the reference.
 func (shared *sqlShared) checkAggregate(meter *WorkerMeter) bool {
-	statement := "SELECT COUNT(*), SUM(qty) FROM items"
+	statement := "SELECT COUNT(*), SUM(qty) FROM " + shared.table
 	result, err := shared.exec(meter, sqlOpSelectAggregate, statement)
 	if err != nil {
 		shared.env.Unexpected("An aggregate SELECT failed.", fmt.Errorf("%s: %w", statement, err))
@@ -422,8 +433,7 @@ func (shared *sqlShared) checkAggregate(meter *WorkerMeter) bool {
 	return true
 }
 
-// block runs BEGIN, a few writes and lookups, then COMMIT or ROLLBACK. The
-// caller holds the lock for the whole block.
+// block runs BEGIN, a few writes and lookups, then COMMIT or ROLLBACK.
 func (shared *sqlShared) block(rng *rand.Rand, meter *WorkerMeter, commit bool) bool {
 	if _, err := shared.exec(meter, sqlOpBegin, "BEGIN"); err != nil {
 		shared.env.Unexpected("BEGIN failed.", err)
@@ -492,7 +502,7 @@ func (shared *sqlShared) verifyUndone(meter *WorkerMeter) bool {
 
 // compareTable reads the whole table and compares it with the reference.
 func (shared *sqlShared) compareTable(stage string) {
-	result, err := shared.engine.Exec("SELECT id, name, qty, tag FROM items ORDER BY id")
+	result, err := shared.session.Exec("SELECT id, name, qty, tag FROM " + shared.table + " ORDER BY id")
 	if err != nil {
 		shared.env.Unexpected("Reading the whole table failed.", err)
 		return

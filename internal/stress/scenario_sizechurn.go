@@ -497,7 +497,7 @@ func (state *churnState) describeGrowth(samples []PageSample) {
 	}
 	livePages := float64(last.LiveBytes) / 4096
 	state.env.Note("The file had %s pages halfway through and %s at the end (%s change over the second half); %s pages were free for reuse at the end. "+
-		"The live data alone would fill about %s pages. The file never shrinks today; compaction is roadmap item #15.",
+		"The live data alone would fill about %s pages. The file shrinks only when VACUUM is run, which this scenario does not do.",
 		formatCount(float64(middle.Pages)), formatCount(float64(last.Pages)), formatPercent(growth), formatCount(float64(last.FreePages)),
 		formatCount(livePages))
 }

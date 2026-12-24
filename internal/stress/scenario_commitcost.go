@@ -49,7 +49,7 @@ func runCommitCost(env *Env) error {
 		ConfigItem{"Time per measurement", formatDuration(profile.CommitPhase)},
 	)
 	env.Note("Context: each commit writes its pages, fsyncs, writes the meta page and fsyncs again (shadow paging). " +
-		"A write-ahead log with group commit, measured against shadow paging, is on the roadmap (#16); these numbers give a baseline.")
+		"With the write-ahead log a commit needs a single fsync; docs/BENCHMARKS.md compares the two.")
 	for _, durable := range []bool{true, false} {
 		for _, batch := range commitBatchSizes {
 			if env.Stopped() {

@@ -13,7 +13,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/Youssef-joe/SoldierDB/engine/db"
 	"github.com/Youssef-joe/SoldierDB/engine/sql"
+	"github.com/Youssef-joe/SoldierDB/internal/version"
 )
 
 func main() {
@@ -27,11 +29,26 @@ func main() {
 var ui = &termUI{out: os.Stdout}
 
 func run() error {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "serve":
+			return serve(os.Args[2:])
+		case "passwd":
+			return passwd(os.Args[2:])
+		}
+	}
 	ui = detectUI()
 	flag.Usage = usage
 	dbFlag := flag.String("db", "", "path to the database file (default $SOLDIERDB_DB, else ~/.soldierdb/soldierdb.db)")
 	command := flag.String("c", "", "execute SQL and exit")
+	walFlag := flag.Bool("wal", false, "keep a write-ahead log: commits are faster, and faster still when they overlap")
+	checkFlag := flag.Bool("check", false, "verify the database file and its indexes, and exit")
+	versionFlag := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *versionFlag {
+		fmt.Println("soldierdb", version.Version)
+		return nil
+	}
 
 	args := flag.Args()
 	path := *dbFlag
@@ -45,11 +62,20 @@ func run() error {
 		return err
 	}
 
-	engine, err := sql.Open(dbPath)
+	if *checkFlag {
+		// Opening would create it.
+		if _, err := os.Stat(dbPath); err != nil {
+			return err
+		}
+	}
+	engine, err := sql.OpenWithOptions(dbPath, db.Options{WAL: *walFlag})
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
+	if *checkFlag {
+		return check(engine, dbPath)
+	}
 
 	if *command != "" {
 		start := time.Now()
@@ -74,6 +100,21 @@ func run() error {
 	return repl(engine, dbPath)
 }
 
+func check(engine *sql.Engine, path string) error {
+	problems, err := engine.Check()
+	if err != nil {
+		return err
+	}
+	for _, p := range problems {
+		fmt.Println(p)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s is damaged: %d problem(s) found", path, len(problems))
+	}
+	fmt.Printf("%s is sound (%d pages)\n", path, engine.DB().Stats().Pages)
+	return nil
+}
+
 func usage() {
 	fmt.Fprint(flag.CommandLine.Output(), `SoldierDB, mission-ready embedded database
 
@@ -82,6 +123,9 @@ Usage:
   soldierdb PATH.db              open the shell on PATH.db
   soldierdb [-db PATH] -c SQL    execute SQL and exit
   soldierdb [-db PATH] SQL...    execute SQL and exit
+  soldierdb [-db PATH] -check    verify the file and exit
+  soldierdb serve [-h]           serve the database to PostgreSQL clients
+  soldierdb passwd USER          print a line for the user file of the server
 
 Without -db the shell opens $SOLDIERDB_DB, or ~/.soldierdb/soldierdb.db.
 

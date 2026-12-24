@@ -103,8 +103,7 @@ func runReaderScaling(env *Env) error {
 		ConfigItem{"Time per measurement", formatDuration(profile.ScalingPhase)},
 	)
 
-	env.Note("Context: a commit holds the database write lock for its whole duration, including fsync, so readers wait while it runs. " +
-		"Snapshot readers that run alongside the writer are on the roadmap (#23); this measurement gives a baseline for that work.")
+	env.Note("Context: readers work on a snapshot and take no lock that the writer holds, so a commit and its fsync should not hold them up.")
 
 	writerVersion := uint64(1)
 	for _, withWriter := range []bool{false, true} {

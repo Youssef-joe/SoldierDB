@@ -413,7 +413,7 @@ func buildLimits(run *RunResult) []string {
 	return []string{
 		"Everything ran in one process on one machine (" + describeMachine(run.Meta) + "). Other operating systems, file systems and disks can behave differently, especially around fsync.",
 		"The crash test kills the process (SIGKILL). The operating system keeps what the process already handed to it, so this does not simulate a power cut, a kernel crash, a disk that loses or reorders writes, or a full disk.",
-		"SQL calls were serialised by the harness because sql.Engine is documented as not yet goroutine-safe (#7). Concurrent SQL access is therefore outside this run.",
+		"The SQL clients run at the same time but each on a table of its own, because the reference copy needs to know the order of the changes. Clients that change the same rows are covered by the bank and key-value scenarios.",
 		fmt.Sprintf("The run lasted %s with the %q profile. Passing shows that no problem appeared in this many operations; rare problems may need longer runs (the soak profile) or other seeds.", length, run.Meta.Profile),
 		"Data sets are deliberately small (thousands to tens of thousands of keys) to keep memory modest. Very large databases, memory pressure and long-lived files were not tested.",
 		"Performance numbers are for this machine and this run, measured from inside the same process. They are useful for comparing versions on the same machine, not as absolute figures.",
