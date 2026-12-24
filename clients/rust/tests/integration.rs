@@ -356,3 +356,58 @@ fn describe_and_show_tables() {
     assert_eq!(result.value(0, "primary_key"), Some(&text("YES")));
     assert_eq!(result.value(1, "nullable"), Some(&text("NO")));
 }
+
+#[test]
+fn parameters_are_data() {
+    let tmp = TempDb::new("params");
+    let db = Database::open(tmp.path()).expect("open database");
+    db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT, r REAL, b BOOLEAN, v VECTOR(2))")
+        .unwrap();
+    let evil = "x'); DROP TABLE t; --\0tail";
+    let insert = db.prepare("INSERT INTO t VALUES (?, ?, ?, ?, ?)").unwrap();
+    assert_eq!(insert.param_count(), 5);
+    for id in 0..3 {
+        insert
+            .exec(&[id.into(), evil.into(), 0.5.into(), true.into(), vec![1.0, id as f32].into()])
+            .unwrap();
+    }
+    insert
+        .exec(&[9.into(), None::<String>.into(), Value::Null, Value::Null, Value::Null])
+        .unwrap();
+
+    let found = db
+        .query("SELECT id, s, v FROM t WHERE s = $1 ORDER BY id DESC", &[evil.into()])
+        .unwrap();
+    assert_eq!(found.len(), 3);
+    assert_eq!(found.get(0, 1), Some(&text(evil)));
+    assert_eq!(found.get(0, 2), Some(&Value::Vector(vec![1.0, 2.0])));
+
+    assert!(insert.exec(&[1.into()]).is_err());
+    assert!(db.prepare("SELECT 1; SELECT 2").is_err());
+    assert!(insert
+        .exec(&[4.into(), Value::Null, Value::Null, Value::Null, vec![f32::NAN, 0.0].into()])
+        .is_err());
+}
+
+#[test]
+fn sessions_have_their_own_transaction() {
+    let tmp = TempDb::new("sessions");
+    let db = Database::open(tmp.path()).expect("open database");
+    db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)")
+        .unwrap();
+    let count = |db: &Database| db.exec("SELECT COUNT(*) FROM t").unwrap().get(0, 0).unwrap().as_i64();
+
+    let other = db.session().unwrap();
+    std::thread::spawn(move || {
+        other.exec("BEGIN; INSERT INTO t VALUES (2)").unwrap();
+        // Dropped without COMMIT.
+    })
+    .join()
+    .unwrap();
+    assert_eq!(count(&db), Some(1));
+
+    let late = db.session().unwrap();
+    drop(db);
+    assert!(late.exec("SELECT 1").is_err());
+    assert!(!soldierdb::version().is_empty());
+}

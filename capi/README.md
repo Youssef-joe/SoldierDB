@@ -36,6 +36,26 @@ if (!soldierdb_exec(db, "SELECT id, name FROM users;", &res, &err)) {
 }
 ```
 
+## Prepared statements
+
+Never build SQL from user input. Prepare the statement once and bind the values:
+they are passed as data and never parsed, and the statement is not parsed again
+for every call.
+
+```c
+uint64_t stmt = soldierdb_prepare(db, "INSERT INTO users VALUES (?, ?)", &err);
+for (int i = 0; i < n; i++) {
+    soldierdb_bind_int(stmt, 1, ids[i], &err);        /* parameters count from 1 */
+    soldierdb_bind_text(stmt, 2, names[i], -1, &err); /* -1: up to the first zero byte */
+    if (soldierdb_stmt_exec(stmt, &res, &err)) soldierdb_result_free(res);
+}
+soldierdb_stmt_free(stmt);
+```
+
+There are also `soldierdb_bind_null`, `_real`, `_bool` and `_vector`. All of them
+copy the value. They return 1, or 0 with a message. A value stays bound until it is
+replaced.
+
 ## Results
 
 ```c
@@ -56,6 +76,8 @@ soldierdb_value_bool(res, row, col);
 soldierdb_value_string(res, row, col);
 soldierdb_value_vector_dimension(res, row, col);
 soldierdb_value_vector_element(res, row, col, index);
+soldierdb_value_vector_copy(res, row, col, floats, capacity); /* all at once */
+soldierdb_value_text_length(res, row, col); /* for text that contains zero bytes */
 ```
 
 ## Ownership
@@ -65,7 +87,19 @@ Every `char *` returned by the API is allocated with `malloc`. Release it with
 `soldierdb_result_free`. Database handles are released with `soldierdb_close`, which
 rolls back any open transaction.
 
-Calls on the same database handle are serialized by the library. Separate
-handles may be used from separate threads, but each needs its own file: opening
-a file locks it, and a second `soldierdb_open` of it fails with "database is
-locked by another handle". Share one handle between threads instead.
+## Threads
+
+All functions may be called from any thread. A database handle has one transaction
+state, so threads that share it also share its `BEGIN`. Give each thread that uses
+transactions its own with `soldierdb_session_open(db, &err)`; close it with
+`soldierdb_close`. A session handle works wherever a database handle does.
+
+Do not open the file twice: opening locks it, and a second `soldierdb_open` fails
+with "database is locked by another handle".
+
+## Versions
+
+`soldierdb_version()` returns the release, such as `"0.2.0"`.
+`soldierdb_abi_version()` returns a number that changes only when programs compiled
+against an older header stop working. What is promised for the ABI and for the file
+format is in [docs/COMPATIBILITY.md](../docs/COMPATIBILITY.md).

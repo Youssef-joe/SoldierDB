@@ -147,6 +147,73 @@ int main(int argc, char **argv) {
     CHECK(soldierdb_value_int(res, 0, 0) == 3, "multi statement count");
     soldierdb_result_free(res);
 
+    // Prepared statements: values are data, whatever they contain.
+    {
+        const char evil[] = "x'); DROP TABLE t; --\0tail";
+        const float vec[2] = {1.5f, -2.0f};
+        float back[2] = {0, 0};
+        uint64_t stmt;
+        CHECK(exec_ok(db, "CREATE TABLE p (id INTEGER PRIMARY KEY, s TEXT, r REAL, b BOOLEAN, v VECTOR(2));", &res), "create p");
+        soldierdb_result_free(res);
+        stmt = soldierdb_prepare(db, (char *)"INSERT INTO p VALUES (?, ?, ?, ?, ?)", &err);
+        CHECK(stmt != 0, "prepare insert");
+        CHECK(soldierdb_stmt_param_count(stmt) == 5, "parameter count");
+        for (int i = 1; i <= 2; i++) {
+            CHECK(soldierdb_bind_int(stmt, 1, i, &err), "bind int");
+            CHECK(soldierdb_bind_text(stmt, 2, (char *)evil, sizeof evil - 1, &err), "bind text");
+            CHECK(soldierdb_bind_real(stmt, 3, 0.5 * i, &err), "bind real");
+            CHECK(soldierdb_bind_bool(stmt, 4, i == 1, &err), "bind bool");
+            CHECK(soldierdb_bind_vector(stmt, 5, (float *)vec, 2, &err), "bind vector");
+            CHECK(soldierdb_stmt_exec(stmt, &res, &err), "run insert");
+            soldierdb_result_free(res);
+        }
+        CHECK(!soldierdb_bind_int(stmt, 6, 1, &err) && err != NULL, "parameter 6 does not exist");
+        free_string(err);
+        err = NULL;
+        CHECK(soldierdb_bind_int(stmt, 1, 3, &err) && soldierdb_bind_null(stmt, 2, &err), "bind null");
+        CHECK(soldierdb_stmt_exec(stmt, &res, &err), "run insert with NULL");
+        soldierdb_result_free(res);
+        soldierdb_stmt_free(stmt);
+        CHECK(soldierdb_stmt_param_count(stmt) == -1, "freed statement is invalid");
+
+        stmt = soldierdb_prepare(db, (char *)"SELECT s, v FROM p WHERE s = $1 ORDER BY id", &err);
+        CHECK(soldierdb_bind_text(stmt, 1, (char *)evil, sizeof evil - 1, &err), "bind text to search");
+        CHECK(soldierdb_stmt_exec(stmt, &res, &err), "run select");
+        CHECK(soldierdb_result_row_count(res) == 2, "found by value");
+        CHECK(soldierdb_value_text_length(res, 0, 0) == sizeof evil - 1, "text length");
+        {
+            char *value = soldierdb_value_text(res, 0, 0);
+            CHECK(memcmp(value, evil, sizeof evil) == 0, "text with a zero byte");
+            free_string(value);
+        }
+        CHECK(soldierdb_value_vector_copy(res, 0, 1, back, 2) == 2 && back[0] == 1.5f && back[1] == -2.0f, "vector copy");
+        soldierdb_result_free(res);
+        soldierdb_stmt_free(stmt);
+        CHECK(exec_ok(db, "SELECT COUNT(*) FROM t;", &res), "t still exists");
+        soldierdb_result_free(res);
+        CHECK(soldierdb_prepare(db, (char *)"SELECT 1; SELECT 2", &err) == 0, "two statements cannot be prepared");
+        free_string(err);
+        err = NULL;
+    }
+
+    // A second session has its own transaction.
+    {
+        uint64_t session = soldierdb_session_open(db, &err);
+        CHECK(session != 0, "open session");
+        CHECK(exec_ok(session, "BEGIN; DELETE FROM p;", &res), "delete in session");
+        soldierdb_result_free(res);
+        CHECK(exec_ok(db, "SELECT COUNT(*) FROM p;", &res), "count outside of the session");
+        CHECK(soldierdb_value_int(res, 0, 0) == 3, "uncommitted delete is invisible");
+        soldierdb_result_free(res);
+        soldierdb_close(session);
+    }
+    {
+        char *version = soldierdb_version();
+        CHECK(version != NULL && strchr(version, '.') != NULL, "version");
+        free_string(version);
+        CHECK(soldierdb_abi_version() == 1, "ABI version");
+    }
+
     soldierdb_close(db);
 
     // Reopen and verify durability.

@@ -39,14 +39,18 @@ Value read_value(std::uint64_t result, int row, int column) {
     switch (soldierdb_value_type(result, row, column)) {
     case 1: return Value(soldierdb_value_int(result, row, column));
     case 2: return Value(soldierdb_value_real(result, row, column));
-    case 3: return Value(take_string(soldierdb_value_text(result, row, column)));
+    case 3: {
+        // The text may contain zero bytes.
+        char* text = soldierdb_value_text(result, row, column);
+        std::string copy(text, static_cast<std::size_t>(soldierdb_value_text_length(result, row, column)));
+        soldierdb_free_string(text);
+        return Value(std::move(copy));
+    }
     case 4: return Value(soldierdb_value_bool(result, row, column) != 0);
     case 5: {
         const auto dimension = soldierdb_value_vector_dimension(result, row, column);
-        std::vector<float> vector;
-        for (int i = 0; i < dimension; ++i) {
-            vector.push_back(soldierdb_value_vector_element(result, row, column, i));
-        }
+        std::vector<float> vector(static_cast<std::size_t>(std::max(0, dimension)));
+        soldierdb_value_vector_copy(result, row, column, vector.data(), dimension);
         return Value(std::move(vector));
     }
     default: return Value();
@@ -149,6 +153,87 @@ Result Database::exec(const std::string& sql) const {
     if (!soldierdb_exec(handle_, const_cast<char*>(sql.c_str()), &native_result, &error)) {
         throw_error(error);
     }
+    return Result::take(native_result);
+}
+
+Result Database::exec(const std::string& sql, const std::vector<Value>& params) const {
+    return prepare(sql).exec(params);
+}
+
+Statement Database::prepare(const std::string& sql) const {
+    if (handle_ == 0) throw Error("database is closed");
+    char* error = nullptr;
+    const auto handle = soldierdb_prepare(handle_, const_cast<char*>(sql.c_str()), &error);
+    if (handle == 0) throw_error(error);
+    return Statement(handle);
+}
+
+Database Database::session() const {
+    char* error = nullptr;
+    const auto handle = soldierdb_session_open(handle_, &error);
+    if (handle == 0) throw_error(error);
+    return Database(handle);
+}
+
+std::string version() { return take_string(soldierdb_version()); }
+
+Statement::~Statement() {
+    if (handle_ != 0) soldierdb_stmt_free(handle_);
+}
+
+Statement& Statement::operator=(Statement&& other) noexcept {
+    if (this != &other) {
+        if (handle_ != 0) soldierdb_stmt_free(handle_);
+        handle_ = std::exchange(other.handle_, 0);
+    }
+    return *this;
+}
+
+int Statement::param_count() const { return soldierdb_stmt_param_count(handle_); }
+
+Statement& Statement::bind(int index, const Value& value) {
+    char* error = nullptr;
+    int ok = 0;
+    switch (value.type()) {
+    case ValueType::Null: ok = soldierdb_bind_null(handle_, index, &error); break;
+    case ValueType::Integer: ok = soldierdb_bind_int(handle_, index, value.as_i64(), &error); break;
+    case ValueType::Real: ok = soldierdb_bind_real(handle_, index, value.as_f64(), &error); break;
+    case ValueType::Boolean: ok = soldierdb_bind_bool(handle_, index, value.as_bool(), &error); break;
+    case ValueType::Text: {
+        const auto& text = value.as_text();
+        ok = soldierdb_bind_text(handle_, index, const_cast<char*>(text.data()),
+            static_cast<std::int64_t>(text.size()), &error);
+        break;
+    }
+    case ValueType::Vector: {
+        const auto& vector = value.as_vector();
+        ok = soldierdb_bind_vector(handle_, index, const_cast<float*>(vector.data()),
+            static_cast<int>(vector.size()), &error);
+        break;
+    }
+    }
+    if (!ok) throw_error(error);
+    return *this;
+}
+
+Result Statement::exec() const {
+    char* error = nullptr;
+    std::uint64_t native_result = 0;
+    if (!soldierdb_stmt_exec(handle_, &native_result, &error)) throw_error(error);
+    return Result::take(native_result);
+}
+
+Result Statement::exec(const std::vector<Value>& params) {
+    if (static_cast<int>(params.size()) != param_count()) {
+        throw Error("statement has " + std::to_string(param_count()) + " parameters, got " +
+            std::to_string(params.size()) + " values");
+    }
+    int index = 0;
+    for (const auto& value : params) bind(++index, value);
+    return exec();
+}
+
+Result Result::take(std::uint64_t native_result) {
     ResultGuard guard{native_result};
 
     Result result;

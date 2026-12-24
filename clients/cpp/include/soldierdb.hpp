@@ -29,6 +29,8 @@ public:
     Value() = default;
     explicit Value(std::int64_t value) : type_(ValueType::Integer), integer_(value) {}
     explicit Value(double value) : type_(ValueType::Real), real_(value) {}
+    explicit Value(int value) : Value(static_cast<std::int64_t>(value)) {}
+    explicit Value(const char* value) : Value(std::string(value)) {}
     explicit Value(std::string value) : type_(ValueType::Text), text_(std::move(value)) {}
     explicit Value(bool value) : type_(ValueType::Boolean), boolean_(value) {}
     explicit Value(std::vector<float> value) : type_(ValueType::Vector), vector_(std::move(value)) {}
@@ -63,12 +65,42 @@ public:
     const Value* value(std::size_t row, const std::string& column) const noexcept;
 
 private:
+    static Result take(std::uint64_t handle);
     friend class Database;
+    friend class Statement;
     std::vector<std::string> columns_;
     std::vector<std::vector<Value>> rows_;
     std::size_t rows_affected_ = 0;
     std::string message_;
 };
+
+// A prepared statement. Values are passed as data and never parsed as SQL. It must
+// not outlive its Database.
+class Statement {
+public:
+    Statement() = default;
+    ~Statement();
+
+    Statement(const Statement&) = delete;
+    Statement& operator=(const Statement&) = delete;
+    Statement(Statement&& other) noexcept : handle_(std::exchange(other.handle_, 0)) {}
+    Statement& operator=(Statement&& other) noexcept;
+
+    int param_count() const;
+    // Sets a parameter, counted from 1. It keeps its value between calls of exec.
+    Statement& bind(int index, const Value& value);
+    Result exec() const;
+    // Binds all parameters in order and runs the statement.
+    Result exec(const std::vector<Value>& params);
+
+private:
+    friend class Database;
+    explicit Statement(std::uint64_t handle) : handle_(handle) {}
+    std::uint64_t handle_ = 0;
+};
+
+// The version of the native library, such as "0.2.0".
+std::string version();
 
 class Database {
 public:
@@ -84,6 +116,12 @@ public:
     Database& operator=(Database&& other) noexcept;
 
     Result exec(const std::string& sql) const;
+    // Runs one statement with values for its parameters, ? or $1, $2 and so on.
+    Result exec(const std::string& sql, const std::vector<Value>& params) const;
+    Statement prepare(const std::string& sql) const;
+    // Another connection to the same database with its own transaction. It must be
+    // destroyed before this one.
+    Database session() const;
     explicit operator bool() const noexcept { return handle_ != 0; }
 
 private:
