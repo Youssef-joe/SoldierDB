@@ -316,6 +316,15 @@ type Like struct {
 
 func (*Like) expression() {}
 
+// Cast is CAST(operand AS type), or operand::type.
+type Cast struct {
+	Operand   Expr
+	Type      DataType
+	VectorDim int
+}
+
+func (*Cast) expression() {}
+
 // FormatExpr renders an expression as SQL text.
 func FormatExpr(e Expr) string {
 	switch x := e.(type) {
@@ -364,6 +373,12 @@ func FormatExpr(e Expr) string {
 			args[i] = FormatExpr(arg)
 		}
 		return x.Name + "(" + strings.Join(args, ", ") + ")"
+	case *Cast:
+		typ := x.Type.String()
+		if x.Type == VectorType {
+			typ = fmt.Sprintf("VECTOR(%d)", x.VectorDim)
+		}
+		return "CAST(" + FormatExpr(x.Operand) + " AS " + typ + ")"
 	case *IsNull:
 		if x.Not {
 			return FormatExpr(x.Operand) + " IS NOT NULL"

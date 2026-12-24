@@ -71,6 +71,20 @@ func evalExpr(e Expr, ctx *evalContext) (Value, error) {
 			return Value{}, fmt.Errorf("sql: unknown unary operator %q", x.Op)
 		}
 
+	case *Cast:
+		v, err := evalExpr(x.Operand, ctx)
+		if err != nil {
+			return Value{}, err
+		}
+		if v.Type == RealType && x.Type == IntegerType {
+			v.Real = math.RoundToEven(v.Real)
+		}
+		v, err = CoerceColumn(v, Column{Name: "CAST", Type: x.Type, VectorDim: x.VectorDim})
+		if err != nil {
+			return Value{}, fmt.Errorf("sql: invalid CAST: %w", err)
+		}
+		return v, nil
+
 	case *Binary:
 		return evalBinary(x, ctx)
 
@@ -541,9 +555,6 @@ func evalScalar(call *FuncCall, ctx *evalContext) (Value, error) {
 			return NullValue(), nil
 		}
 		return args[0], nil
-
-	case "CAST":
-		return Value{}, fmt.Errorf("sql: CAST is not supported; use explicit type coercion")
 
 	default:
 		return Value{}, fmt.Errorf("sql: unknown function %q", call.Name)

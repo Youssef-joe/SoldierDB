@@ -195,6 +195,13 @@ func (b *binder) bind(e Expr, s *scope) (Expr, error) {
 			return nil, err
 		}
 		return &Unary{Op: x.Op, Operand: operand}, nil
+	case *Cast:
+		operand, err := b.bind(x.Operand, s)
+		if err != nil {
+			return nil, err
+		}
+		cast := &Cast{Operand: operand, Type: x.Type, VectorDim: x.VectorDim}
+		return cast, b.typeParam(operand, Column{Type: x.Type})
 	case *Binary:
 		sides, err := b.bindAll([]Expr{x.Left, x.Right}, s)
 		if err != nil {
@@ -406,6 +413,8 @@ func exprType(e Expr) (DataType, bool) {
 			return BooleanType, true
 		}
 		return exprType(x.Operand)
+	case *Cast:
+		return x.Type, true
 	case *Binary:
 		switch strings.ToUpper(x.Op) {
 		case "+", "-", "*", "/", "%":
@@ -453,6 +462,8 @@ func walk(e Expr, visit func(Expr) bool) {
 	}
 	switch x := e.(type) {
 	case *Unary:
+		walk(x.Operand, visit)
+	case *Cast:
 		walk(x.Operand, visit)
 	case *Binary:
 		walk(x.Left, visit)

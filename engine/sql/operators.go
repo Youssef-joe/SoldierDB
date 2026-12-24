@@ -692,6 +692,8 @@ func (a *aggregate) extract(e Expr) Expr {
 		}
 	case *Unary:
 		x.Operand = a.extract(x.Operand)
+	case *Cast:
+		x.Operand = a.extract(x.Operand)
 	case *Binary:
 		x.Left, x.Right = a.extract(x.Left), a.extract(x.Right)
 	case *IsNull:

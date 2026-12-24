@@ -330,3 +330,18 @@ func TestLikeIsFastOnBadPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestCast(t *testing.T) {
+	e := shop(t)
+	queryCases(t, e, [][2]string{
+		{`SELECT CAST('12' AS INTEGER) + 1, '1.5'::float, (-1)::TEXT || 'x'`, "13|1.5|-1x"},
+		{`SELECT 'Infinity'::double precision, CAST(2.5 AS INT), CAST(NULL AS TEXT), 't'::bool`, "+Inf|2|NULL|true"},
+		{`SELECT CAST('[1, 2]' AS VECTOR(2))`, "[1, 2]"},
+		{`SELECT CAST(SUM(total) AS INTEGER) FROM orders`, "36"},
+	})
+	wantError(t, e, `SELECT CAST('x' AS INTEGER)`, "invalid CAST")
+	wantError(t, e, `SELECT '[1]'::VECTOR(2)`, "dimension")
+	if res, err := e.Exec(`SELECT $1::int + 1`, Argument{Value: TextValue("4"), Untyped: true}); err != nil || joinRows(res) != "5" {
+		t.Errorf("parameter: %v %v", res, err)
+	}
+}

@@ -43,9 +43,9 @@ func (t DataType) String() string {
 // ParseDataType maps a SQL type name to a DataType.
 func ParseDataType(name string) (DataType, bool) {
 	switch strings.ToUpper(name) {
-	case "INT", "INTEGER", "BIGINT", "SMALLINT":
+	case "INT", "INTEGER", "BIGINT", "SMALLINT", "INT2", "INT4", "INT8":
 		return IntegerType, true
-	case "REAL", "DOUBLE", "FLOAT":
+	case "REAL", "DOUBLE", "FLOAT", "FLOAT4", "FLOAT8":
 		return RealType, true
 	case "TEXT", "VARCHAR", "CHAR", "STRING":
 		return TextType, true

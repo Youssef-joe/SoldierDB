@@ -277,7 +277,7 @@ func (l *Lexer) scanSymbol() (Token, bool) {
 	if l.pos+1 < len(l.input) {
 		two := l.input[l.pos : l.pos+2]
 		switch two {
-		case "<=", ">=", "<>", "!=", "||":
+		case "<=", ">=", "<>", "!=", "||", "::":
 			l.pos += 2
 			return Token{Kind: TokenSymbol, Text: two, Pos: start}, true
 		}

@@ -591,6 +591,55 @@ func (p *Parser) parseCreate() (Statement, error) {
 	return stmt, nil
 }
 
+// parseType parses the name of a type. The length in VARCHAR(n) is accepted and
+// ignored.
+func (p *Parser) parseType() (typ DataType, dim int, err error) {
+	if p.tok.Kind != TokenKeyword && p.tok.Kind != TokenIdent {
+		return 0, 0, p.errorf("expected a type, got %s", p.tok)
+	}
+	name := p.tok.Text
+	typ, ok := ParseDataType(name)
+	if !ok {
+		return 0, 0, p.errorf("unknown column type %q", name)
+	}
+	if err := p.next(); err != nil {
+		return 0, 0, err
+	}
+	if strings.EqualFold(name, "DOUBLE") {
+		if _, err := p.acceptWord("PRECISION"); err != nil {
+			return 0, 0, err
+		}
+	}
+	if p.isSymbol("(") {
+		if err := p.next(); err != nil {
+			return 0, 0, err
+		}
+		if p.tok.Kind != TokenInt {
+			return 0, 0, p.errorf("expected a length")
+		}
+		length, err := strconv.Atoi(p.tok.Text)
+		if err != nil {
+			return 0, 0, p.errorf("invalid type length %q", p.tok.Text)
+		}
+		if typ == VectorType {
+			if length <= 0 {
+				return 0, 0, p.errorf("VECTOR dimension must be positive")
+			}
+			dim = length
+		}
+		if err := p.next(); err != nil {
+			return 0, 0, err
+		}
+		if err := p.expectSymbol(")"); err != nil {
+			return 0, 0, err
+		}
+	}
+	if typ == VectorType && dim == 0 {
+		return 0, 0, p.errorf("VECTOR requires a dimension, for example VECTOR(3)")
+	}
+	return typ, dim, nil
+}
+
 func (p *Parser) parseColumnDef() (ColumnDef, error) {
 	var col ColumnDef
 	name, err := p.parseName()
@@ -599,44 +648,8 @@ func (p *Parser) parseColumnDef() (ColumnDef, error) {
 	}
 	col.Name = name
 
-	if p.tok.Kind != TokenKeyword && p.tok.Kind != TokenIdent {
-		return col, p.errorf("expected a column type, got %s", p.tok)
-	}
-	typName := p.tok.Text
-	typ, ok := ParseDataType(typName)
-	if !ok {
-		return col, p.errorf("unknown column type %q", typName)
-	}
-	col.Type = typ
-	if err := p.next(); err != nil {
+	if col.Type, col.VectorDim, err = p.parseType(); err != nil {
 		return col, err
-	}
-	if p.isSymbol("(") { // VARCHAR(n) or VECTOR(n)
-		if err := p.next(); err != nil {
-			return col, err
-		}
-		if p.tok.Kind != TokenInt {
-			return col, p.errorf("expected a length")
-		}
-		length, parseErr := strconv.Atoi(p.tok.Text)
-		if parseErr != nil {
-			return col, p.errorf("invalid type length %q", p.tok.Text)
-		}
-		if typ == VectorType {
-			if length <= 0 {
-				return col, p.errorf("VECTOR dimension must be positive")
-			}
-			col.VectorDim = length
-		}
-		if err := p.next(); err != nil {
-			return col, err
-		}
-		if err := p.expectSymbol(")"); err != nil {
-			return col, err
-		}
-	}
-	if typ == VectorType && col.VectorDim == 0 {
-		return col, p.errorf("VECTOR requires a dimension, for example VECTOR(3)")
 	}
 
 	for {
@@ -1536,10 +1549,61 @@ func (p *Parser) parseUnary() (Expr, error) {
 		}
 		return &Unary{Op: op, Operand: operand}, nil
 	}
-	return p.parsePrimary()
+	e, err := p.parsePrimary()
+	if err != nil {
+		return nil, err
+	}
+	for n := 0; p.isSymbol("::"); n++ { // the PostgreSQL way to write CAST
+		if n == maxDepth {
+			return nil, p.errorf("expression is too long")
+		}
+		if err := p.next(); err != nil {
+			return nil, err
+		}
+		cast := &Cast{Operand: e}
+		if cast.Type, cast.VectorDim, err = p.parseType(); err != nil {
+			return nil, err
+		}
+		e = cast
+	}
+	return e, nil
+}
+
+// atCast reports whether the parser is at CAST followed by a parenthesis. CAST
+// alone can still be a name.
+func (p *Parser) atCast() bool {
+	if !p.isWord("CAST") {
+		return false
+	}
+	next, err := p.peekN(1)
+	return err == nil && next.Kind == TokenSymbol && next.Text == "("
+}
+
+func (p *Parser) parseCast() (Expr, error) {
+	if err := p.next(); err != nil { // CAST
+		return nil, err
+	}
+	if err := p.next(); err != nil { // (
+		return nil, err
+	}
+	operand, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("AS"); err != nil {
+		return nil, err
+	}
+	cast := &Cast{Operand: operand}
+	if cast.Type, cast.VectorDim, err = p.parseType(); err != nil {
+		return nil, err
+	}
+	return cast, p.expectSymbol(")")
 }
 
 func (p *Parser) parsePrimary() (Expr, error) {
+	if p.atCast() {
+		return p.parseCast()
+	}
 	switch p.tok.Kind {
 	case TokenParam:
 		return p.parseParam()
