@@ -37,6 +37,19 @@ jobs:
           cache: false
       - run: make check
 
+  # `make check` needs a Unix shell and compilers, so Windows runs only the Go
+  # tests. File locks and syncs have code of their own there.
+  windows:
+    name: go test (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test ./...
+
   # The race detector slows the tests down several times, so it runs once,
   # on Linux, next to the plain run in `make check`.
   race:

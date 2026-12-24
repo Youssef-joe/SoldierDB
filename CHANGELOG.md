@@ -4,6 +4,10 @@ Versions follow [semantic versioning](https://semver.org). Before 1.0, minor rel
 may change the Go API. What to expect of files and of the C ABI is described in
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
+## Unreleased
+
+- `~/` at the start of a database path now means the home directory on Windows too (#73).
+
 ## 0.2.0
 
 The numbers refer to [issues](https://github.com/Youssef-joe/SoldierDB/issues).

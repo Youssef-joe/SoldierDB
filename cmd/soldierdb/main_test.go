@@ -216,6 +216,7 @@ func TestBadgeArtWithoutColor(t *testing.T) {
 func TestResolveDBPath(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // the home directory on Windows
 
 	t.Setenv("SOLDIERDB_DB", "")
 	got, err := resolveDBPath("")

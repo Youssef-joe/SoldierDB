@@ -19,6 +19,8 @@ func openTemp(t *testing.T) (*DB, string) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
+	// Windows cannot delete an open file, so close it before TempDir is removed.
+	t.Cleanup(func() { d.Close() })
 	return d, path
 }
 
