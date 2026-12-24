@@ -8,7 +8,7 @@ import (
 func TestLeafNodeRoundTrip(t *testing.T) {
 	keys := [][]byte{[]byte("alpha"), []byte("beta"), []byte("gamma")}
 	values := [][]byte{[]byte("1"), []byte("22"), []byte("333")}
-	node := buildLeaf(keys, values)
+	node := leafOf(keys, values)
 
 	if nodeType(node) != TypeLeaf {
 		t.Fatalf("type = %d, want leaf", nodeType(node))
@@ -23,7 +23,7 @@ func TestLeafNodeRoundTrip(t *testing.T) {
 		if got := nodeKey(node, uint16(i)); !bytes.Equal(got, keys[i]) {
 			t.Fatalf("key %d = %q, want %q", i, got, keys[i])
 		}
-		if got := nodeValue(node, uint16(i)); !bytes.Equal(got, values[i]) {
+		if got := nodeCell(node, uint16(i)).value; !bytes.Equal(got, values[i]) {
 			t.Fatalf("value %d = %q, want %q", i, got, values[i])
 		}
 	}
@@ -53,7 +53,7 @@ func TestInternalNodeRoundTrip(t *testing.T) {
 }
 
 func TestUpperAndLowerBound(t *testing.T) {
-	node := buildLeaf(
+	node := leafOf(
 		[][]byte{[]byte("b"), []byte("d"), []byte("f")},
 		[][]byte{[]byte("1"), []byte("2"), []byte("3")},
 	)
@@ -76,4 +76,12 @@ func TestUpperAndLowerBound(t *testing.T) {
 			t.Errorf("lowerBound(%q) = %d, want %d", tc.key, got, tc.lower)
 		}
 	}
+}
+
+func leafOf(keys, values [][]byte) []byte {
+	cells := make([]cell, len(keys))
+	for i := range keys {
+		cells[i] = cell{key: keys[i], value: values[i]}
+	}
+	return buildLeaf(cells)
 }

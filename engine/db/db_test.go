@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Youssef-joe/SoldierDB/engine/btree"
 	"github.com/Youssef-joe/SoldierDB/engine/kv"
 )
 
@@ -241,7 +242,7 @@ func TestOversizedValueDoesNotCorrupt(t *testing.T) {
 	if err := d.Set([]byte("ok"), []byte("value")); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Set([]byte("too-big"), make([]byte, 4000)); err == nil {
+	if err := d.Set([]byte("too-big"), make([]byte, btree.MaxValueSize+1)); err == nil {
 		t.Fatal("Set with oversized value succeeded")
 	}
 	if err := d.Set([]byte("still-ok"), []byte("value2")); err != nil {

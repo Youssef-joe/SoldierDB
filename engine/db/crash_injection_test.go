@@ -41,7 +41,7 @@ func crashWorkload() (txs [][]change, states []map[string][]byte) {
 			} else {
 				size := rng.Intn(200)
 				if rng.Intn(3) == 0 {
-					size = btree.MaxValueSize - size
+					size = btree.MaxInlineValue - 100 + 40*size // from just inline to three overflow pages
 				}
 				c.value = bytes.Repeat([]byte{byte('a' + rng.Intn(26))}, size)
 				state[c.key] = c.value
@@ -57,6 +57,9 @@ func crashWorkload() (txs [][]change, states []map[string][]byte) {
 // runWorkload applies the transactions until one fails. It returns how many
 // commits were acknowledged, or -1 when the database did not even open.
 func runWorkload(f *faultfile.File, txs [][]change, opts Options) (acknowledged int, err error) {
+	if opts.WAL {
+		opts.WALFile = f.Attach(nil)
+	}
 	database, err := OpenFile(f, opts)
 	if err != nil {
 		return -1, err

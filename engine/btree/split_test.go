@@ -30,7 +30,7 @@ func TestInsertRandomSizesKeepsPagesWithinLimit(t *testing.T) {
 		for range 400 {
 			key := make([]byte, 1+randomSize(rng, MaxKeySize-1))
 			rng.Read(key)
-			value := bytes.Repeat([]byte{byte(rng.Intn(256))}, randomSize(rng, MaxValueSize))
+			value := bytes.Repeat([]byte{byte(rng.Intn(256))}, randomSize(rng, MaxInlineValue))
 			if len(want) > 0 && rng.Intn(4) == 0 {
 				for existing := range want { // overwrite or delete some existing key
 					key = []byte(existing)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 var (
@@ -18,12 +19,23 @@ var (
 // a circle, goes deeper.
 const maxDepth = 64
 
+// CorruptError describes a damaged tree. The tree code has no error path for
+// reads, so it panics with a *CorruptError, and the db package turns that back
+// into an error.
+type CorruptError struct{ Reason string }
+
+func (e *CorruptError) Error() string { return "btree: " + e.Reason }
+
+func corruptf(format string, args ...any) *CorruptError {
+	return &CorruptError{Reason: fmt.Sprintf(format, args...)}
+}
+
 // checkDepth panics when a descent goes deeper than any valid tree. Without it
 // a cycle of pages would loop forever or overflow the stack, and a Go program
 // cannot recover from a stack overflow.
 func checkDepth(depth int, pageNo uint64) {
 	if depth > maxDepth {
-		panic(fmt.Sprintf("btree: more than %d levels at page %d: the pages form a cycle", maxDepth, pageNo))
+		panic(corruptf("more than %d levels at page %d: the pages form a cycle", maxDepth, pageNo))
 	}
 }
 
@@ -69,12 +81,17 @@ func (t *Tree) Insert(key, value []byte) error {
 		return fmt.Errorf("%w: %d > %d", ErrValueTooLarge, len(value), MaxValueSize)
 	}
 
+	c := cell{key: key, value: value}
+	if len(value) > MaxInlineValue {
+		c.value = t.writeOverflow(value)
+		c.overflow = true
+	}
 	if t.root == 0 {
-		t.root = t.alloc(buildLeaf([][]byte{key}, [][]byte{value}))
+		t.root = t.alloc(buildLeaf([]cell{c}))
 		return nil
 	}
 
-	newRoot, sp := t.insertNode(t.root, 1, key, value)
+	newRoot, sp := t.insertNode(t.root, 1, c)
 	t.del(t.root)
 	if sp != nil {
 		newRoot = t.alloc(buildInternal(sp.keys, sp.pages))
@@ -83,97 +100,59 @@ func (t *Tree) Insert(key, value []byte) error {
 	return nil
 }
 
-func (t *Tree) insertNode(pageNo uint64, depth int, key, value []byte) (uint64, *split) {
+func (t *Tree) insertNode(pageNo uint64, depth int, c cell) (uint64, *split) {
 	checkDepth(depth, pageNo)
 	node := t.get(pageNo)
 	switch nodeType(node) {
 	case TypeLeaf:
-		return t.insertLeaf(node, key, value)
+		return t.insertLeaf(node, c)
 	case TypeInternal:
-		return t.insertInternal(node, depth, key, value)
+		return t.insertInternal(node, depth, c)
 	default:
-		panic(fmt.Sprintf("btree: unknown node type %d", nodeType(node)))
+		panic(corruptf("page %d has unknown node type %d", pageNo, nodeType(node)))
 	}
 }
 
-func (t *Tree) insertLeaf(node, key, value []byte) (uint64, *split) {
-	nkeys := int(nodeNKeys(node))
-	idx := int(upperBound(node, key))
-	replaced := idx > 0 && bytes.Equal(nodeKey(node, uint16(idx-1)), key)
-
-	keys := make([][]byte, 0, nkeys+1)
-	values := make([][]byte, 0, nkeys+1)
-	for i := 0; i < nkeys; i++ {
-		if !replaced && i == idx {
-			keys = append(keys, key)
-			values = append(values, value)
-		}
-		if replaced && i == idx-1 {
-			keys = append(keys, key)
-			values = append(values, value)
-		} else {
-			keys = append(keys, nodeKey(node, uint16(i)))
-			values = append(values, nodeValue(node, uint16(i)))
-		}
-	}
-	if !replaced && idx == nkeys {
-		keys = append(keys, key)
-		values = append(values, value)
+func (t *Tree) insertLeaf(node []byte, c cell) (uint64, *split) {
+	cells := nodeCells(node)
+	at := int(upperBound(node, c.key))
+	if at > 0 && bytes.Equal(cells[at-1].key, c.key) {
+		at--
+		t.freeOverflow(cells[at])
+		cells[at] = c
+	} else {
+		cells = slices.Insert(cells, at, c)
 	}
 
-	data := buildLeaf(keys, values)
+	data := buildLeaf(cells)
 	if len(data) <= PageSize {
 		return t.alloc(data), nil
 	}
 
-	at := idx
-	if replaced {
-		at = idx - 1
-	}
 	sp := &split{}
 	start := 0
-	for _, end := range append(leafCuts(keys, values, at), len(keys)) {
+	for _, end := range append(leafCuts(cells, at), len(cells)) {
 		if start > 0 {
-			sp.keys = append(sp.keys, cloneKey(keys[start]))
+			sp.keys = append(sp.keys, cloneKey(cells[start].key))
 		}
-		sp.pages = append(sp.pages, t.alloc(buildLeaf(keys[start:end], values[start:end])))
+		sp.pages = append(sp.pages, t.alloc(buildLeaf(cells[start:end])))
 		start = end
 	}
 	return 0, sp
 }
 
-func (t *Tree) insertInternal(node []byte, depth int, key, value []byte) (uint64, *split) {
-	nkeys := int(nodeNKeys(node))
-	idx := int(upperBound(node, key))
-
+func (t *Tree) insertInternal(node []byte, depth int, c cell) (uint64, *split) {
+	idx := int(upperBound(node, c.key))
 	child := nodeGetPtr(node, uint16(idx))
-	newChild, sp := t.insertNode(child, depth+1, key, value)
+	newChild, sp := t.insertNode(child, depth+1, c)
 	t.del(child)
 
-	oldKeys := make([][]byte, nkeys)
-	for i := 0; i < nkeys; i++ {
-		oldKeys[i] = nodeKey(node, uint16(i))
-	}
-	oldPtrs := make([]uint64, nkeys+1)
-	for i := 0; i <= nkeys; i++ {
-		oldPtrs[i] = nodeGetPtr(node, uint16(i))
-	}
-
-	var keys [][]byte
-	var ptrs []uint64
+	keys, ptrs := nodeBranches(node)
 	if sp == nil {
-		oldPtrs[idx] = newChild
-		keys, ptrs = oldKeys, oldPtrs
+		ptrs[idx] = newChild
 	} else {
-		keys = make([][]byte, 0, nkeys+len(sp.keys))
-		keys = append(keys, oldKeys[:idx]...)
-		keys = append(keys, sp.keys...)
-		keys = append(keys, oldKeys[idx:]...)
-
-		ptrs = make([]uint64, 0, nkeys+len(sp.pages))
-		ptrs = append(ptrs, oldPtrs[:idx]...)
-		ptrs = append(ptrs, sp.pages...)
-		ptrs = append(ptrs, oldPtrs[idx+1:]...)
+		keys = slices.Insert(keys, idx, sp.keys...)
+		ptrs = slices.Replace(ptrs, idx, idx+1, sp.pages...)
 	}
 
 	data := buildInternal(keys, ptrs)
@@ -181,17 +160,24 @@ func (t *Tree) insertInternal(node []byte, depth int, key, value []byte) (uint64
 		return t.alloc(data), nil
 	}
 
-	mid := internalCut(keys)
-	promoted := cloneKey(keys[mid])
-	left := buildInternal(keys[:mid], ptrs[:mid+1])
-	right := buildInternal(keys[mid+1:], ptrs[mid+1:])
+	left, right, promoted := splitInternal(keys, ptrs)
 	return 0, &split{
 		pages: []uint64{t.alloc(left), t.alloc(right)},
 		keys:  [][]byte{promoted},
 	}
 }
 
-// Get returns the value for key.
+// splitInternal divides an internal node in two. The key between the halves
+// moves up to the parent.
+func splitInternal(keys [][]byte, ptrs []uint64) (left, right, promoted []byte) {
+	mid := internalCut(keys)
+	left = buildInternal(keys[:mid], ptrs[:mid+1])
+	right = buildInternal(keys[mid+1:], ptrs[mid+1:])
+	return left, right, cloneKey(keys[mid])
+}
+
+// Get returns the value for key. The slice may point into a page, so the caller
+// must not modify it.
 func (t *Tree) Get(key []byte) ([]byte, bool) {
 	if t.root == 0 {
 		return nil, false
@@ -206,11 +192,11 @@ func (t *Tree) Get(key []byte) ([]byte, bool) {
 			if idx == 0 || !bytes.Equal(nodeKey(node, idx-1), key) {
 				return nil, false
 			}
-			return nodeValue(node, idx-1), true
+			return t.value(nodeCell(node, idx-1)), true
 		case TypeInternal:
 			pageNo = nodeGetPtr(node, upperBound(node, key))
 		default:
-			panic(fmt.Sprintf("btree: unknown node type %d", nodeType(node)))
+			panic(corruptf("page %d has unknown node type %d", pageNo, nodeType(node)))
 		}
 	}
 }
@@ -219,55 +205,12 @@ func (t *Tree) Get(key []byte) ([]byte, bool) {
 // callback receives slices owned by the tree and must not retain them; it
 // returns false to stop the scan.
 func (t *Tree) Scan(start, end []byte, fn func(key, value []byte) bool) {
-	if t.root == 0 {
-		return
-	}
-	t.scanNode(t.root, 1, start, end, fn)
-}
-
-func (t *Tree) scanNode(pageNo uint64, depth int, start, end []byte, fn func(key, value []byte) bool) bool {
-	checkDepth(depth, pageNo)
-	node := t.get(pageNo)
-	switch nodeType(node) {
-	case TypeLeaf:
-		nkeys := int(nodeNKeys(node))
-		first := 0
-		if start != nil {
-			first = int(lowerBound(node, start))
+	c := t.Cursor(start)
+	for {
+		key, ok := c.Next()
+		if !ok || (end != nil && bytes.Compare(key, end) >= 0) || !fn(key, c.Value()) {
+			return
 		}
-		for i := first; i < nkeys; i++ {
-			k := nodeKey(node, uint16(i))
-			if end != nil && bytes.Compare(k, end) >= 0 {
-				return true
-			}
-			if !fn(k, nodeValue(node, uint16(i))) {
-				return false
-			}
-		}
-		return true
-	case TypeInternal:
-		nkeys := int(nodeNKeys(node))
-		for i := 0; i <= nkeys; i++ {
-			var lower, upper []byte
-			if i > 0 {
-				lower = nodeKey(node, uint16(i-1))
-			}
-			if i < nkeys {
-				upper = nodeKey(node, uint16(i))
-			}
-			if start != nil && upper != nil && bytes.Compare(upper, start) <= 0 {
-				continue
-			}
-			if end != nil && lower != nil && bytes.Compare(lower, end) >= 0 {
-				continue
-			}
-			if !t.scanNode(nodeGetPtr(node, uint16(i)), depth+1, start, end, fn) {
-				return false
-			}
-		}
-		return true
-	default:
-		panic(fmt.Sprintf("btree: unknown node type %d", nodeType(node)))
 	}
 }
 

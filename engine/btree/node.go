@@ -4,15 +4,28 @@ import (
 	"bytes"
 	"encoding/binary"
 	"sort"
+
+	"github.com/Youssef-joe/SoldierDB/engine/pager"
 )
 
 const (
-	// PageSize is the page size used by the tree.
-	PageSize = 4096
+	// PageSize is the number of bytes a node may use. It is a little less than
+	// a page of the file, because the pager keeps a checksum at the end.
+	PageSize = pager.PageDataSize
 	// MaxKeySize is the largest key the tree accepts.
 	MaxKeySize = 1000
+	// MaxInlineValue is the largest value stored inside a leaf. A larger one
+	// goes to a chain of overflow pages, and the leaf keeps a reference.
+	MaxInlineValue = 3000
 	// MaxValueSize is the largest value the tree accepts.
-	MaxValueSize = 3000
+	MaxValueSize = 64 << 20
+
+	// minFill is the size below which a node is merged with a neighbour or
+	// takes entries from it. It is counted in bytes, like a split. A quarter of
+	// a page leaves a gap between the two: a node that was just split or merged
+	// is far from the next merge or split, so alternating inserts and deletes
+	// do not reshape the tree every time.
+	minFill = PageSize / 4
 
 	headerSize = 4
 
@@ -20,7 +33,21 @@ const (
 	TypeInternal uint16 = 1
 	// TypeLeaf marks a leaf node.
 	TypeLeaf uint16 = 2
+	// TypeOverflow marks a page that holds a piece of a large value.
+	TypeOverflow uint16 = 3
 )
+
+// cell is one entry of a leaf. When overflow is set, value is not the value
+// itself but a reference to the pages that hold it.
+type cell struct {
+	key      []byte
+	value    []byte
+	overflow bool
+}
+
+// overflowFlag is set in the stored value length of an overflow cell. Inline
+// values are at most MaxInlineValue bytes long, so the bit is free.
+const overflowFlag = 0x8000
 
 // Node layout:
 //
@@ -29,6 +56,7 @@ const (
 // For leaf nodes a key-value is | klen (2) | vlen (2) | key | value |.
 // For internal nodes a key-value is | klen (2) | key | and child pointers live
 // in the ptrs array. Internal key i is the smallest key in subtree ptrs[i+1].
+// The top bit of vlen marks a reference to overflow pages, see overflow.go.
 func nodeType(node []byte) uint16 {
 	return binary.LittleEndian.Uint16(node[0:2])
 }
@@ -86,12 +114,40 @@ func nodeKey(node []byte, idx uint16) []byte {
 	return node[pos : pos+klen]
 }
 
-func nodeValue(node []byte, idx uint16) []byte {
+// nodeCell returns entry idx of a leaf.
+func nodeCell(node []byte, idx uint16) cell {
 	pos := nodeKVPos(node, idx)
 	klen := int(binary.LittleEndian.Uint16(node[pos:]))
-	vlen := int(binary.LittleEndian.Uint16(node[pos+2:]))
+	vlen := binary.LittleEndian.Uint16(node[pos+2:])
 	pos += 4
-	return node[pos+klen : pos+klen+vlen]
+	size := int(vlen &^ overflowFlag)
+	return cell{
+		key:      node[pos : pos+klen],
+		value:    node[pos+klen : pos+klen+size],
+		overflow: vlen&overflowFlag != 0,
+	}
+}
+
+// nodeCells returns all entries of a leaf.
+func nodeCells(node []byte) []cell {
+	cells := make([]cell, nodeNKeys(node), nodeNKeys(node)+1)
+	for i := range cells {
+		cells[i] = nodeCell(node, uint16(i))
+	}
+	return cells
+}
+
+// nodeBranches returns the separator keys and children of an internal node.
+func nodeBranches(node []byte) (keys [][]byte, ptrs []uint64) {
+	keys = make([][]byte, nodeNKeys(node))
+	ptrs = make([]uint64, len(keys)+1)
+	for i := range keys {
+		keys[i] = nodeKey(node, uint16(i))
+	}
+	for i := range ptrs {
+		ptrs[i] = nodeGetPtr(node, uint16(i))
+	}
+	return keys, ptrs
 }
 
 // nodeUsed returns the number of bytes used by the node.
@@ -105,7 +161,7 @@ func nodeUsed(node []byte) int {
 	klen := int(binary.LittleEndian.Uint16(node[pos:]))
 	pos += 2
 	if nodeType(node) == TypeLeaf {
-		vlen := int(binary.LittleEndian.Uint16(node[pos:]))
+		vlen := int(binary.LittleEndian.Uint16(node[pos:]) &^ overflowFlag)
 		pos += 2 + klen + vlen
 	} else {
 		pos += klen
@@ -119,8 +175,8 @@ const emptyNodeSize = headerSize + 8
 
 // leafEntrySize is what one pair adds to a leaf: pointer, offset, two lengths,
 // key and value.
-func leafEntrySize(key, value []byte) int {
-	return 8 + 2 + 4 + len(key) + len(value)
+func leafEntrySize(c cell) int {
+	return 8 + 2 + 4 + len(c.key) + len(c.value)
 }
 
 // internalEntrySize is what one key adds to an internal node: pointer, offset,
@@ -138,15 +194,15 @@ func internalEntrySize(key []byte) int {
 // in which both halves fit. When there is none, the new entry gets a page of
 // its own. The entries before it and after it came out of one page, so each
 // side fits.
-func leafCuts(keys, values [][]byte, at int) []int {
+func leafCuts(cells []cell, at int) []int {
 	total := 0
-	for i := range keys {
-		total += leafEntrySize(keys[i], values[i])
+	for _, c := range cells {
+		total += leafEntrySize(c)
 	}
 	best, bestSize := 0, PageSize+1
 	left := 0
-	for cut := 1; cut < len(keys); cut++ {
-		left += leafEntrySize(keys[cut-1], values[cut-1])
+	for cut := 1; cut < len(cells); cut++ {
+		left += leafEntrySize(cells[cut-1])
 		if size := emptyNodeSize + max(left, total-left); size < bestSize {
 			best, bestSize = cut, size
 		}
@@ -176,26 +232,26 @@ func internalCut(keys [][]byte) int {
 	return len(keys) - 1
 }
 
-func buildLeaf(keys, values [][]byte) []byte {
-	nkeys := len(keys)
+func buildLeaf(cells []cell) []byte {
+	nkeys := len(cells)
 	used := emptyNodeSize
-	for i := range keys {
-		used += leafEntrySize(keys[i], values[i])
+	for _, c := range cells {
+		used += leafEntrySize(c)
 	}
 	buf := make([]byte, used)
 	nodeSetHeader(buf, TypeLeaf, uint16(nkeys))
 	kvStart := headerSize + 8*(nkeys+1) + 2*nkeys
 	pos := kvStart
-	for i := range keys {
-		klen := len(keys[i])
-		vlen := len(values[i])
-		binary.LittleEndian.PutUint16(buf[pos:], uint16(klen))
-		binary.LittleEndian.PutUint16(buf[pos+2:], uint16(vlen))
+	for i, c := range cells {
+		vlen := uint16(len(c.value))
+		if c.overflow {
+			vlen |= overflowFlag
+		}
+		binary.LittleEndian.PutUint16(buf[pos:], uint16(len(c.key)))
+		binary.LittleEndian.PutUint16(buf[pos+2:], vlen)
 		pos += 4
-		copy(buf[pos:], keys[i])
-		pos += klen
-		copy(buf[pos:], values[i])
-		pos += vlen
+		pos += copy(buf[pos:], c.key)
+		pos += copy(buf[pos:], c.value)
 		nodeSetOffset(buf, uint16(i), uint16(pos-kvStart))
 	}
 	return buf

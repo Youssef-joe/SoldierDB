@@ -20,7 +20,7 @@ func openTemp(t *testing.T) (*Pager, string) {
 
 func writePage(t *testing.T, p *Pager, pageNo uint64, marker string) {
 	t.Helper()
-	data := make([]byte, PageSize)
+	data := make([]byte, PageDataSize)
 	copy(data, marker)
 	p.Put(pageNo, data)
 }
@@ -377,7 +377,7 @@ func TestCorruptFreeListRejected(t *testing.T) {
 	if err := p.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	meta := p.meta
+	meta := p.durable
 	p.Close()
 
 	raw, err := os.ReadFile(path)

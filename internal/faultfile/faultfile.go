@@ -43,6 +43,15 @@ type File struct {
 	pending []op
 	calls   int
 	crashed bool
+	leader  *File
+}
+
+// Attach returns a second file on the same machine. The two share one count of
+// calls and crash together; CrashAt and FailAt are set on f.
+func (f *File) Attach(data []byte) *File {
+	other := New(data)
+	other.leader = f
+	return other
 }
 
 // New returns a file that already holds data durably.
@@ -55,6 +64,9 @@ func (f *File) Calls() int { return f.calls }
 
 // step counts a call and reports the fault chosen for it.
 func (f *File) step() error {
+	if f.leader != nil {
+		return f.leader.step()
+	}
 	if f.crashed {
 		return ErrCrashed
 	}
@@ -69,9 +81,17 @@ func (f *File) step() error {
 	return nil
 }
 
+// down reports whether the machine has crashed.
+func (f *File) down() bool {
+	if f.leader != nil {
+		return f.leader.down()
+	}
+	return f.crashed
+}
+
 // ReadAt reads what the process sees, synced or not.
 func (f *File) ReadAt(p []byte, off int64) (int, error) {
-	if f.crashed {
+	if f.down() {
 		return 0, ErrCrashed
 	}
 	if off >= int64(len(f.visible)) {
@@ -96,8 +116,9 @@ func (f *File) Truncate(size int64) error {
 }
 
 func (f *File) apply(o op) error {
+	alive := !f.down()
 	err := f.step()
-	if err == nil || (errors.Is(err, ErrCrashed) && f.calls == f.CrashAt) {
+	if err == nil || (errors.Is(err, ErrCrashed) && alive) {
 		f.pending = append(f.pending, o)
 		f.visible = o.apply(f.visible)
 	}
@@ -117,7 +138,7 @@ func (f *File) Sync() error {
 
 // Size returns the size the process sees.
 func (f *File) Size() (int64, error) {
-	if f.crashed {
+	if f.down() {
 		return 0, ErrCrashed
 	}
 	return int64(len(f.visible)), nil

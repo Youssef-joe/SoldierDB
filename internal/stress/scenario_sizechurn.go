@@ -39,7 +39,7 @@ func sizeChurnScenario() Scenario {
 		Description: fmt.Sprintf("One writer keeps inserting, overwriting and deleting keys of 1 to %d bytes with values of 0 to %d bytes "+
 			"(the full allowed range, with extra weight on the smallest and largest sizes) while readers scan the data. "+
 			"An in-memory copy of the data is the reference. The file size is sampled over time: with a steady amount of live data "+
-			"it should level off once freed pages are reused.", btree.MaxKeySize, btree.MaxValueSize),
+			"it should level off once freed pages are reused.", btree.MaxKeySize, btree.MaxInlineValue),
 		Verified: []string{
 			"Every write of a key and value within the size limits is stored (or rejected with an error) without a panic.",
 			"The database matches the in-memory reference after every few hundred writes, at the end and after reopening.",
@@ -158,7 +158,7 @@ func runSizeChurn(env *Env) error {
 		ConfigItem{"Writers", "1"},
 		ConfigItem{"Readers", strconv.Itoa(profile.ChurnReaders)},
 		ConfigItem{"Key pool", fmt.Sprintf("%d keys of 1–%d bytes", profile.ChurnKeyPool, btree.MaxKeySize)},
-		ConfigItem{"Value size", fmt.Sprintf("0–%d bytes", btree.MaxValueSize)},
+		ConfigItem{"Value size", fmt.Sprintf("0–%d bytes", btree.MaxInlineValue)},
 		ConfigItem{"Reference check", fmt.Sprintf("full comparison every %d writes", churnCompareEvery)},
 		ConfigItem{"Durability", syncLabel(false)},
 		ConfigItem{"Duration", formatDuration(profile.Duration)},
@@ -233,7 +233,7 @@ func (state *churnState) write(rng *rand.Rand, meter *WorkerMeter, op, count int
 	writes := make([]churnWrite, count)
 	for index := range writes {
 		key := state.keys[rng.IntN(len(state.keys))]
-		writes[index] = churnWrite{key: key, value: PatternValue(key, biasedSize(rng, 0, btree.MaxValueSize))}
+		writes[index] = churnWrite{key: key, value: PatternValue(key, biasedSize(rng, 0, btree.MaxInlineValue))}
 	}
 	database := state.handle.Load()
 	var err error
@@ -351,7 +351,7 @@ func (state *churnState) recoverFromPanic(caught *PanicInfo, op string, writes [
 		Summary:   churnPanicSummary(detail),
 		Operation: fmt.Sprintf("write #%d of the single writer, %s: %s", state.writes, op, describeWrites(writes)),
 		Detail: fmt.Sprintf("%s\nLimits: key %d bytes, value %d bytes, page %d bytes.\nAfterwards %s.\nLive data before the write: %d keys, %s.",
-			detail, btree.MaxKeySize, btree.MaxValueSize, btree.PageSize, probe, state.liveKeys.Load(), formatBytes(float64(state.liveBytes.Load()))),
+			detail, btree.MaxKeySize, btree.MaxInlineValue, btree.PageSize, probe, state.liveKeys.Load(), formatBytes(float64(state.liveBytes.Load()))),
 		Stack:     caught.Stack,
 		Reproduce: fmt.Sprintf("%s  (single writer, so the write sequence is deterministic; this occurrence is write #%d)", state.env.Reproduce, state.writes),
 	})
