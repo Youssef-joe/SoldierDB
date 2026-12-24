@@ -37,6 +37,13 @@ const (
 	defaultEfSearch       = 64
 
 	maxLayer = 32
+
+	// descentWidth is how many nodes a search takes along on its way down. The
+	// paper takes one. If that one is in a local minimum, the search starts in the
+	// wrong region of the bottom layer and may not get out, even with a large
+	// ef_search: 2 of the 100 queries of the small SIFT set found not a single true
+	// neighbour. The upper layers are small, so that more nodes cost little.
+	descentWidth = 16
 )
 
 // Key kinds below the index prefix.
@@ -393,8 +400,8 @@ func (g *graph) searchLayer(q []float32, entry []scored, ef, layer int, withDele
 	return found, nil
 }
 
-// descend walks from the entry point down to the layer above stop, always taking
-// the closest node.
+// descend walks from the entry point down to the layer above stop, and returns the
+// closest nodes that it found there.
 func (g *graph) descend(q []float32, stop int) ([]scored, error) {
 	n, err := g.node(g.meta.entry)
 	if err != nil {
@@ -405,7 +412,7 @@ func (g *graph) descend(q []float32, stop int) ([]scored, error) {
 	}
 	at := []scored{{n, g.dist(q, n.vec)}}
 	for layer := int(g.meta.layer); layer > stop; layer-- {
-		if at, err = g.searchLayer(q, at, 1, layer, true); err != nil {
+		if at, err = g.searchLayer(q, at, descentWidth, layer, true); err != nil {
 			return nil, err
 		}
 	}
