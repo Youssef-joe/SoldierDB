@@ -10,8 +10,8 @@ will fit right in, and you'll come out knowing how a database works.
 
 - **Learn database internals by shipping code.** Each roadmap issue lists
   what you'll learn and what to read before you start.
-- **Small, readable codebase.** The whole engine is a few thousand lines of
-  Go under `engine/`, with no frameworks to learn.
+- **Small, readable codebase.** The whole engine is plain Go under `engine/`,
+  without dependencies and with no frameworks to learn.
 - **Real reviews.** Every PR gets a careful review focused on correctness,
   which is the most useful feedback for learning systems programming.
 - **Every layer is open.** Storage, query planning, concurrency, networking,
@@ -21,8 +21,8 @@ will fit right in, and you'll come out knowing how a database works.
 
 1. **[Good first issues](https://github.com/Youssef-joe/SoldierDB/labels/good%20first%20issue)**:
    small, well-scoped tasks.
-2. **[Phase 1 issues](https://github.com/Youssef-joe/SoldierDB/labels/phase-1)**:
-   correctness bugs and tests. This is the most valuable work right now.
+2. **[Bugs](https://github.com/Youssef-joe/SoldierDB/labels/bug)**: fixing one
+   teaches you a layer faster than anything else.
 3. **[ROADMAP.md](ROADMAP.md)**: the full plan, phase by phase, with every
    item linked to an issue.
 
@@ -53,18 +53,28 @@ Read it bottom-up. Each layer only depends on the ones below it.
 
 | Layer | Path | Read first |
 |---|---|---|
-| Pager: 4 KiB pages, dual meta pages, free list | `engine/pager/` | `pager.go` header comment |
+| Pager: pages, checksums, meta pages, free list, cache | `engine/pager/` | `pager.go` header comment |
 | Copy-on-write B+tree | `engine/btree/` | `node.go`, then `tree.go` |
-| Transactions and KV API | `engine/db/` | `db.go`, `tx.go` |
+| Write-ahead log | `engine/wal/` | `wal.go` |
+| Transactions, snapshots, VACUUM | `engine/db/` | `db.go`, `tx.go`, then `concurrent.go` |
 | In-memory oracle used by tests | `engine/kv/` | `memory.go` |
-| SQL: lexer, parser, catalog, executor | `engine/sql/` | `parser.go`, `exec.go` |
-| C ABI | `capi/` | `capi/test/smoke.c` |
+| Simulated disk for crash tests | `internal/faultfile/` | `engine/db/crash_injection_test.go` |
+| SQL text to syntax tree | `engine/sql/` | `lexer.go`, `parser.go`, `ast.go` |
+| Names, planning, execution | `engine/sql/` | `bind.go`, `plan.go`, `operators.go` |
+| Tables, rows and indexes as keys | `engine/sql/` | `catalog.go`, `encode.go`, `index.go`, `hnsw.go` |
+| Sessions and prepared statements | `engine/sql/` | `session.go` |
+| PostgreSQL protocol | `engine/server/` | `conn.go`, then `wire.go` and `scram.go` |
+| C ABI | `capi/` | `capi/README.md`, `capi/test/smoke.c` |
 | Clients | `clients/rust/`, `clients/cpp/` | `clients/rust/src/`, `clients/cpp/CMakeLists.txt` |
+
+To see all of it at work, follow one `SELECT ... WHERE id = 1` from `Session.Exec`
+down to `Pager.load`.
 
 Background: SoldierDB follows
 [Build Your Own Database From Scratch in Go](https://build-your-own.org/database/)
 for the storage engine. [`docs/ENGINE_PLAN.md`](docs/ENGINE_PLAN.md) has the
-milestone design, [`docs/VECTOR.md`](docs/VECTOR.md) covers vector search.
+milestone design of the first version. The [README](README.md#documentation) lists the
+other documents.
 
 ## Making a change
 
@@ -75,6 +85,10 @@ milestone design, [`docs/VECTOR.md`](docs/VECTOR.md) covers vector search.
    - Storage changes: check results against `kv.MemoryStore` and keep the
      tree invariant checks (`engine/btree/invariants_test.go`) passing.
    - Concurrency changes: run `go test -race ./...`.
+   - SQL changes: a new access path must give the same rows as a full scan.
+     `engine/sql/query_test.go` and `index_test.go` have examples.
+   - Performance changes: before and after, compared with `benchstat`, see
+     [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 4. Run `make fmt` and `make check` before pushing.
 5. Open a PR using the template, and link the issue (`Closes #123`).
 
@@ -83,11 +97,13 @@ milestone design, [`docs/VECTOR.md`](docs/VECTOR.md) covers vector search.
 - **Never panic on valid input or on bytes read from disk.** Return an
   error. A panic in the engine crashes every program that embeds it.
 - **On-disk format changes must be called out** in the PR. Old files must
-  either still open or fail with a clear error (see #34).
+  either still open or fail with a clear error, see
+  [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 - **C ABI changes must be called out** too, since Rust and C++ clients
-  depend on it.
+  depend on it. Adding functions is fine, changing one needs a new ABI version.
+- **No dependencies.** The module uses the standard library only.
 - **Keep the write order of commits intact:** data pages, then fsync, then
-  the meta page. If you touch the pager, explain why your change is
+  the meta page. With a log: record, then fsync. If you touch the pager, explain why your change is
   crash-safe.
 
 ### Style
@@ -98,6 +114,13 @@ milestone design, [`docs/VECTOR.md`](docs/VECTOR.md) covers vector search.
   is a great comment.
 - Commit messages: short imperative summary line (`pager: tolerate torn
   trailing page`), then a body explaining why if it isn't obvious.
+
+## Releases
+
+1. Move the entries under *Unreleased* in `CHANGELOG.md` to the new version.
+2. Set the version in `internal/version/version.go` and `clients/rust/Cargo.toml`.
+3. Merge, then push a tag `vX.Y.Z`. The *Release* workflow tests it, builds the
+   programs and libraries, and creates a draft release. Check it and publish it.
 
 ## Reporting bugs
 
