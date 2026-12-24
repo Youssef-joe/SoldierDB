@@ -326,7 +326,9 @@ func (v *vectorScan) search(ctx *evalContext) (bool, error) {
 	}
 
 	// Otherwise search the graph and drop what the filter rejects. If too few
-	// rows are left, search wider.
+	// rows are left, search wider, by as much as the share of rejected rows
+	// suggests. Reading the nodes of a graph in random order costs several times
+	// as much as scanning, so beyond an eighth of the table a scan is cheaper.
 	s.ctx = evalContext{outer: ctx.outer}
 	s.prefix = tableRowPrefix(s.table.Name)
 	live := int(g.meta.live)
@@ -334,8 +336,8 @@ func (v *vectorScan) search(ctx *evalContext) (bool, error) {
 	if g.meta.nulls == 0 {
 		need = min(need, live)
 	}
-	for ef := max(v.ef, v.fetch); ; ef *= 4 {
-		if ef > live/2 && len(s.filter) > 0 {
+	for ef := max(v.ef, v.fetch); ; {
+		if ef > live/8 && len(s.filter) > 0 {
 			return false, nil
 		}
 		if s.b.interrupt != nil && s.b.interrupt.Load() {
@@ -365,9 +367,10 @@ func (v *vectorScan) search(ctx *evalContext) (bool, error) {
 		if len(v.rows) >= need {
 			return true, nil
 		}
-		if ef >= live {
+		if ef >= live || len(v.rows) == 0 {
 			return false, nil
 		}
+		ef = max(2*ef, int(1.5*float64(ef)*float64(need)/float64(len(v.rows))))
 	}
 }
 
