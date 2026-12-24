@@ -1,8 +1,7 @@
 # SoldierDB Roadmap
 
-Where the project stands and what comes next. The milestone-by-milestone build
-plan lives in [`docs/ENGINE_PLAN.md`](docs/ENGINE_PLAN.md); chapter notes are in
-[`docs/roadmap.md`](docs/roadmap.md). This file tracks status and open work.
+Where the project stands and what comes next. What each release brought is in the
+[changelog](CHANGELOG.md).
 
 > **Educational project.** SoldierDB exists to learn how a database works by
 > building every layer by hand. It is not meant for production data. Each
@@ -15,9 +14,8 @@ plan lives in [`docs/ENGINE_PLAN.md`](docs/ENGINE_PLAN.md); chapter notes are in
 - Every open item links to a GitHub issue. Issues carry a `phase-N` label
   matching the sections below, plus an area label (`storage`, `sql`,
   `concurrency`, `vector`, `networking`, `testing`, `ci`).
-- Work the phases roughly in order: later phases assume the earlier ones are
-  solid. Phase 1 comes first because new features built on a buggy core
-  teach the wrong lessons.
+- The phases are areas now, not an order: each can be worked on by itself. Bugs
+  come first in all of them.
 - Looking for a starting point? Filter by
   [`good first issue`](https://github.com/Youssef-joe/SoldierDB/labels/good%20first%20issue).
 - Items marked `research` should start with a short design note in `docs/`
@@ -25,94 +23,81 @@ plan lives in [`docs/ENGINE_PLAN.md`](docs/ENGINE_PLAN.md); chapter notes are in
 
 ## Where we are
 
-All nine milestones in [ENGINE_PLAN](docs/ENGINE_PLAN.md#milestones) are in
-place. `go test -race ./...`, `go vet`, `make ctest`, `make rust` and
-`make cpp` all pass.
+Version 0.2 finished the first roadmap, except for access from several processes,
+which is now in phase 4. Before it, 0.1 had finished the milestones M0 to M9 of the
+[engine plan](docs/ENGINE_PLAN.md#milestones).
 
-- [x] **M0** Repository foundation
-- [x] **M1** Pager: 4 KiB pages, dual checksummed meta pages, txid recovery
-- [x] **M2** Copy-on-write B+tree: lookup, insert with split, range scan
-- [x] **M3** Delete, persistent free list with page reuse, durable KV `db`.
-      *Rebalancing is partial: only underfull leaves merge, and internal
-      nodes never rebalance.*
-- [x] **M4** `View`/`Update` and explicit `Begin`/`Commit`/`Rollback`
-      (single writer, RW lock)
-- [x] **M5** SQL lexer and recursive-descent parser
-- [x] **M6** Catalog, typed rows, executor (filter, project, order, limit,
-      aggregates, GROUP BY/HAVING, PK/UNIQUE/NOT NULL/DEFAULT, auto-rowid),
-      shell
-- [x] **M7** C ABI (`capi/`, handle-based, malloc'd strings)
-- [x] **M8** Rust client and **M9** C++ client
-- [x] Extra: `VECTOR(n)` columns with brute-force distance search
-      ([docs/VECTOR.md](docs/VECTOR.md))
+Known limits today:
 
-Known limits today: one handle per file (enforced by a lock), a single writer, every query is a
-full scan, no joins or subqueries, and no WAL (shadow paging only).
+- One process per file. Others can connect through `soldierdb serve`.
+- Pages that have been read stay in memory, and results are built in memory.
+- The planner follows fixed rules and has no statistics.
+- SQL has no views, `WITH`, `UNION`, `CASE`, window functions, or subqueries in `FROM`.
+- Accounts of the server have no permissions.
 
-## Phase 1: Correctness hardening (next)
+## Phase 1: Correctness
 
-Fix the verified defects before adding features.
+- [ ] Run a multi-statement query as one transaction in server mode (#49)
 
-- [x] Split B+tree nodes by bytes, not entry count; no panic on valid
-      input; abort the pager tx on any commit failure; recover panics in
-      `capi` (#2)
-- [ ] Statement-level rollback (savepoints) inside explicit transactions (#3)
-- [ ] Checked INTEGER arithmetic, SUM, ABS and auto-rowid (#4)
-- [x] Tolerate a torn trailing page on open; validate meta `Root`/`PageCount` (#5)
-- [ ] Propagate row-decode errors from `SELECT` (#6)
-- [x] Exclusive file lock so a second handle can't lose writes (#1)
-- [ ] Goroutine-safe `Engine`, or a per-session API (#7)
-- [ ] Property and fuzz tests: random key/value sizes up to the maximums,
-      `go test -fuzz` on the parser and row decoder (#9)
-- [x] Crash-injection test harness: kill or truncate at every write and
-      fsync point, then reopen and check against the `kv.MemoryStore` oracle (#10)
-- [ ] fsync the parent directory when creating a new database file (#11)
+Done: Statement-level rollback (#3), checked integers (#4), decode errors (#6),
+goroutine-safe engine (#7), byte-based splits (#2), torn files (#5), file lock (#1),
+property and fuzz tests (#9), crash injection (#10), directory sync (#11).
 
-## Phase 2: Durability and storage
+## Phase 2: Storage
 
-- [ ] Per-page checksums (detect bit rot, not just torn meta pages) (#12)
-- [ ] Internal-node rebalancing and merge on delete (#13)
-- [ ] Overflow pages for values larger than ~3 KB (lift `MaxValueSize`) (#14)
-- [ ] File compaction / `VACUUM` (the file never shrinks today) (#15)
-- [ ] Optional WAL with group commit, measured against shadow paging (#16)
-- [ ] `PRAGMA`-style integrity check (tree invariants, free-list consistency) (#17)
+- [ ] Limit the size of the page cache (#50)
+- [ ] Online backup: copy a database while it is in use (#51)
+- [ ] Read replica that follows the write-ahead log (#52) `research`
 
-## Phase 3: Indexes and query planning
+Done: Page checksums (#12), rebalancing (#13), overflow pages (#14), `VACUUM` (#15),
+write-ahead log (#16), integrity check (#17), reuse of pages within a transaction (#41).
 
-- [ ] Secondary indexes (`CREATE INDEX`), with UNIQUE enforced by an index
-      instead of a full table scan per insert (`checkUnique`) (#18)
-- [ ] Range and point lookups on the PK pushed down from `WHERE` (#19)
-- [ ] Simple rule-based planner and `EXPLAIN` (#20)
-- [ ] Joins (nested-loop, then index-nested-loop), subqueries (#21)
-- [ ] `ALTER TABLE ADD COLUMN` (#22)
+## Phase 3: SQL and query planning
 
-## Phase 4: Concurrency and MVCC
+- [ ] Use indexes for IN lists and LIKE prefixes (#53) `good first issue`
+- [ ] Read rows in index order instead of sorting (#54)
+- [ ] Hash join for equality conditions without an index (#55)
+- [ ] ANALYZE: statistics and a cost model for the planner (#56) `research`
+- [ ] EXPLAIN ANALYZE: rows and time per operator (#57) `good first issue`
+- [ ] COUNT(DISTINCT x) and other DISTINCT aggregates (#58) `good first issue`
+- [ ] INSERT ... SELECT, ON CONFLICT and RETURNING (#59)
+- [ ] ALTER TABLE: DROP COLUMN, RENAME COLUMN, RENAME TO (#60)
+- [ ] Primary keys with several columns (#61)
+- [ ] CHECK and FOREIGN KEY constraints (#62)
+- [ ] DATE and TIMESTAMP types (#63)
+- [ ] Return rows as they are found, and sort on disk (#64)
 
-- [ ] Read-only autocommit statements use `db.View`, so they don't take the
-      write lock (#24, needs #7)
-- [ ] Snapshot readers that run alongside the writer (keep freed pages
-      until the oldest reader finishes) (#23)
-- [ ] Multi-process access via file locking or a lock page (follows #1)
-- [ ] MVCC with conflict detection for concurrent writers (#25)
+Done: Secondary indexes (#18), seeks and ranges (#19), planner and `EXPLAIN` (#20),
+joins and subqueries (#21), `ADD COLUMN` (#22).
+
+## Phase 4: Concurrency
+
+- [ ] SAVEPOINT, ROLLBACK TO and RELEASE in SQL (#65) `good first issue`
+- [ ] Concurrent INSERTs into a table without a primary key conflict (#66)
+- [ ] Use one database from several processes (#67) `research`
+
+Done: Snapshot readers (#23), read-only statements without the write lock (#24),
+concurrent writers with conflict detection (#25), reads that scale (#40).
 
 ## Phase 5: Vector search
 
-- [ ] ANN index (HNSW or IVF) behind the existing `VECTOR` distance functions (#26)
-- [ ] Filtered vector search combined with secondary indexes (#27)
-- [ ] Vector-specific benchmarks (recall/latency vs brute force) (#28)
+- [ ] Quantized vectors for the HNSW index (#68) `research`
+- [ ] Deletes in an HNSW index without a full rebuild (#69)
 
-## Phase 6: Networking and protocol
+Done: HNSW index (#26), filtered search (#27), recall and latency benchmarks (#28).
 
-- [ ] Server mode (`soldierdb serve`) with a simple wire protocol, or the
-      PostgreSQL wire protocol for existing tooling (#29)
-- [ ] Authentication, TLS and connection/session management (#30)
-- [ ] Prepared statements with bound parameters (also in the C ABI) (#31)
+## Phase 6: Server
 
-## Phase 7: Tooling and release
+- [ ] Enough of pg_catalog for \d in psql (#70)
+- [ ] COPY: fast import and export of CSV (#71)
+- [ ] Read-only accounts for the server (#72)
 
-- [x] Finish the YousDB → SoldierDB rename: module path, binary, C ABI,
-      clients, docs; keep accepting the `"YOUS"` file magic (#8)
-- [ ] CI: `make check` on Linux and macOS, race detector, fuzz smoke run (#32)
-- [ ] Benchmarks (`go test -bench`) for insert, scan and point lookup (#33)
-- [ ] Versioned file format with an upgrade path; C ABI versioning (#34)
-- [ ] Tagged releases with prebuilt shared libraries and CLI binaries (#35)
+Done: PostgreSQL protocol (#29), passwords, TLS and limits (#30), prepared statements
+(#31).
+
+## Phase 7: Tooling
+
+- [ ] Run the tests on Windows (#73) `good first issue`
+
+Done: Rename (#8), CI (#32), benchmarks (#33), versioned format and ABI (#34), binary
+releases (#35).

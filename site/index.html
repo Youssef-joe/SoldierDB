@@ -360,22 +360,22 @@ footer small{color:var(--ink-3)}
     <div class="manual">
       <article class="card"><span class="fm type">FM 1-01</span>
         <svg class="ico" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="8" y="6" width="22" height="30"/><rect x="14" y="10" width="22" height="30" fill="var(--paper-2)"/><path d="M19 18h12M19 24h12M19 30h8"/></svg>
-        <h3>Crash-safe page store</h3><p>A file of 4 KiB pages. Commits write the inactive meta page last and fsync it, so a crash always leaves one valid root to recover from.</p></article>
+        <h3>Crash-safe page store</h3><p>A file of 4 KiB pages. Commits write the inactive meta page last and fsync it, so a crash always leaves one valid root to recover from. Every page carries a checksum.</p></article>
       <article class="card"><span class="fm type">FM 1-02</span>
         <svg class="ico" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="16" y="4" width="12" height="9"/><rect x="4" y="30" width="12" height="9"/><rect x="28" y="30" width="12" height="9"/><path d="M22 13v8M10 30v-9h24v9"/></svg>
         <h3>Copy-on-write B+tree</h3><p>Lookups, ordered range scans, splits and merges. A mutation never touches a committed page; freed pages return through a persistent free list.</p></article>
       <article class="card"><span class="fm type">FM 1-03</span>
         <svg class="ico" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M8 22l9 9 19-19"/><circle cx="22" cy="22" r="18"/></svg>
-        <h3>Atomic transactions</h3><p>BEGIN, COMMIT, ROLLBACK. Writes are buffered and published as one batch behind a single meta-page flip.</p></article>
+        <h3>Atomic transactions</h3><p>Readers see a snapshot and never wait. Writers take turns, or run side by side with conflicts found at COMMIT. A write-ahead log lets commits share a sync.</p></article>
       <article class="card"><span class="fm type">FM 1-04</span>
         <svg class="ico" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M14 10l-8 12 8 12M30 10l8 12-8 12M25 8l-6 28"/></svg>
-        <h3>A real SQL front end</h3><p>Hand-written lexer and recursive-descent parser. Filters, ORDER BY, LIMIT, aggregates, GROUP BY / HAVING, primary keys, UNIQUE, NOT NULL and defaults.</p></article>
+        <h3>A real SQL front end</h3><p>Hand-written lexer and recursive-descent parser. A planner with indexes, joins, subqueries, GROUP BY / HAVING, prepared statements and EXPLAIN.</p></article>
       <article class="card"><span class="fm type">FM 1-05</span>
         <svg class="ico" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 38L38 6M6 38l10-26M6 38l26-10"/><circle cx="38" cy="6" r="2.5" fill="currentColor"/><circle cx="16" cy="12" r="2.5" fill="currentColor"/><circle cx="32" cy="28" r="2.5" fill="currentColor"/></svg>
-        <h3>Vector search</h3><p>Fixed-dimension <code class="mono">VECTOR(n)</code> columns and distance functions, so you can rank rows by similarity right in SQL.</p></article>
+        <h3>Vector search</h3><p>Fixed-dimension <code class="mono">VECTOR(n)</code> columns with an HNSW index, so you can rank rows by similarity right in SQL, combined with any WHERE clause.</p></article>
       <article class="card"><span class="fm type">FM 1-06</span>
         <svg class="ico" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="22" cy="22" r="6"/><path d="M22 4v12M22 28v12M4 22h12M28 22h12"/></svg>
-        <h3>One engine, three languages</h3><p>A handle-based C ABI with clear memory ownership, wrapped by a safe Rust crate and an RAII C++ client. Each has its own CLI.</p></article>
+        <h3>One engine, three languages</h3><p>A handle-based C ABI with clear memory ownership, wrapped by a safe Rust crate and an RAII C++ client. Over the network, any PostgreSQL client will do.</p></article>
     </div>
   </div>
 </section>
@@ -403,9 +403,9 @@ footer small{color:var(--ink-3)}
         </svg>
       </div>
       <div class="ranks">
-        <div class="rank"><span class="chev"><i></i><i></i><i></i><i></i><i></i></span><div><b>Shell &amp; clients</b> <code>cmd/ · capi/ · clients/</code><small>SQL REPL, C ABI, Rust and C++ wrappers</small></div></div>
-        <div class="rank"><span class="chev"><i></i><i></i><i></i><i></i></span><div><b>SQL</b> <code>engine/sql</code><small>Lexer, parser, catalog, executor</small></div></div>
-        <div class="rank"><span class="chev"><i></i><i></i><i></i></span><div><b>Transactions</b> <code>engine/db</code><small>Durable KV facade, BEGIN / COMMIT / ROLLBACK</small></div></div>
+        <div class="rank"><span class="chev"><i></i><i></i><i></i><i></i><i></i></span><div><b>Shell &amp; clients</b> <code>cmd/ · capi/ · clients/</code><small>SQL shell, server, C ABI, Rust and C++ clients</small></div></div>
+        <div class="rank"><span class="chev"><i></i><i></i><i></i><i></i></span><div><b>SQL</b> <code>engine/sql</code><small>Parser, planner, indexes, operators</small></div></div>
+        <div class="rank"><span class="chev"><i></i><i></i><i></i></span><div><b>Transactions</b> <code>engine/db</code><small>Snapshots, conflict detection, write-ahead log</small></div></div>
         <div class="rank"><span class="chev"><i></i><i></i></span><div><b>B+tree</b> <code>engine/btree</code><small>Copy-on-write nodes, search, insert, delete</small></div></div>
         <div class="rank"><span class="chev"><i></i></span><div><b>Pager</b> <code>engine/pager</code><small>Fixed-size pages, meta pages, fsync</small></div></div>
       </div>
@@ -417,7 +417,7 @@ footer small{color:var(--ink-3)}
   <div class="wrap">
     <div class="sec-head">
       <div><span class="eyebrow type">Section 3</span><h2 class="stencil">Proving ground</h2></div>
-      <p>An independent stress run by <a href="https://github.com/mutantkeyboard">Antonio Nesic</a> put the engine under concurrent readers and writers, checked every answer against a reference, and killed the process mid-write. These are its numbers, including what did not hold.</p>
+      <p>An independent stress run by <a href="https://github.com/mutantkeyboard">Antonio Nesic</a> put version 0.1 under concurrent readers and writers, checked every answer against a reference, and killed the process mid-write. These are its numbers, including what did not hold.</p>
     </div>
     <div class="proof">
       <article class="card"><span class="fm type">Integrity</span>
@@ -441,7 +441,7 @@ footer small{color:var(--ink-3)}
             <li><span>8 readers</span><i style="--w:90%"></i><b>1.96M</b></li>
             <li><span>16 readers</span><i style="--w:73%"></i><b>1.59M</b></li>
           </ul>
-          <p>Median lookup under 1.2 µs at every reader count. Throughput peaks at two readers today; lifting that ceiling is tracked in <a href="https://github.com/Youssef-joe/SoldierDB/issues/40">#40</a>.</p>
+          <p>Median lookup under 1.2 µs at every reader count. Throughput peaked at two readers. Version 0.2 removed the lock behind that (<a href="https://github.com/Youssef-joe/SoldierDB/issues/40">#40</a>).</p>
         </div>
       </div>
       <div class="gauge">
@@ -464,8 +464,8 @@ footer small{color:var(--ink-3)}
       <div>
         <h3 class="stencil">What the run found</h3>
         <ul>
-          <li>Readers wait while a durable commit is in progress (<a href="https://github.com/Youssef-joe/SoldierDB/issues/23">#23</a>).</li>
-          <li>SQL point statements scan the whole table (<a href="https://github.com/Youssef-joe/SoldierDB/issues/19">#19</a>).</li>
+          <li>Readers wait while a durable commit is in progress (<a href="https://github.com/Youssef-joe/SoldierDB/issues/23">#23</a>, solved in 0.2).</li>
+          <li>SQL point statements scan the whole table (<a href="https://github.com/Youssef-joe/SoldierDB/issues/19">#19</a>, solved in 0.2).</li>
         </ul>
       </div>
       <div>
@@ -538,22 +538,22 @@ make shared</pre></div>
       <p>Ground taken and the objectives ahead. The full plan lives in <a href="https://github.com/Youssef-joe/SoldierDB/blob/main/ROADMAP.md">ROADMAP.md</a>.</p>
     </div>
     <div class="campaign">
-      <div class="phase secured"><span class="tag type">Secured</span><span class="n type">Milestones M0–M9</span><h4>Engine, SQL and clients</h4><ul><li>Pager, B+tree, free list</li><li>Transactions, SQL, shell</li><li>C ABI, Rust, C++, vectors</li></ul></div>
-      <div class="phase next"><span class="tag type">Next objective</span><span class="n type">Phase 1</span><h4>Correctness hardening</h4><ul><li>Byte-based node splits</li><li>Savepoints, checked integers</li><li>Fuzzing and crash injection</li></ul></div>
-      <div class="phase"><span class="n type">Phase 2</span><h4>Durability &amp; storage</h4><ul><li>Per-page checksums</li><li>Overflow pages, VACUUM</li><li>Optional WAL</li></ul></div>
-      <div class="phase"><span class="n type">Phase 3</span><h4>Indexes &amp; planner</h4><ul><li>CREATE INDEX</li><li>Pushdown, EXPLAIN</li><li>Joins and subqueries</li></ul></div>
-      <div class="phase"><span class="n type">Phase 4</span><h4>Concurrency &amp; MVCC</h4><ul><li>Snapshot readers</li><li>Multi-process locking</li><li>Concurrent writers</li></ul></div>
-      <div class="phase"><span class="n type">Phase 5</span><h4>Vector search</h4><ul><li>HNSW / IVF index</li><li>Filtered search</li><li>Recall benchmarks</li></ul></div>
-      <div class="phase"><span class="n type">Phase 6</span><h4>Networking</h4><ul><li><code class="mono">soldierdb serve</code></li><li>Wire protocol, TLS</li><li>Prepared statements</li></ul></div>
-      <div class="phase"><span class="n type">Phase 7</span><h4>Tooling &amp; release</h4><ul><li>CI on Linux and macOS</li><li>Benchmarks</li><li>Tagged binary releases</li></ul></div>
+      <div class="phase secured"><span class="tag type">Secured</span><span class="n type">Version 0.1</span><h4>Engine, SQL and clients</h4><ul><li>Pager, B+tree, free list</li><li>Transactions, SQL, shell</li><li>C ABI, Rust, C++</li></ul></div>
+      <div class="phase secured"><span class="tag type">Secured</span><span class="n type">Version 0.2</span><h4>Storage</h4><ul><li>Checksums in every page</li><li>Large values, VACUUM</li><li>Write-ahead log</li></ul></div>
+      <div class="phase secured"><span class="tag type">Secured</span><span class="n type">Version 0.2</span><h4>Queries &amp; concurrency</h4><ul><li>Indexes, joins, EXPLAIN</li><li>Snapshot readers</li><li>Concurrent writers</li></ul></div>
+      <div class="phase secured"><span class="tag type">Secured</span><span class="n type">Version 0.2</span><h4>Vectors &amp; server</h4><ul><li>HNSW index with filters</li><li>PostgreSQL protocol</li><li>Passwords and TLS</li></ul></div>
+      <div class="phase next"><span class="tag type">Next objective</span><span class="n type">Storage</span><h4>Beyond memory, beyond one machine</h4><ul><li>Limited page cache</li><li>Online backup</li><li>Read replica</li></ul></div>
+      <div class="phase"><span class="n type">SQL</span><h4>A smarter planner</h4><ul><li>Hash joins</li><li>Statistics and costs</li><li>Upsert, constraints, dates</li></ul></div>
+      <div class="phase"><span class="n type">Concurrency &amp; vectors</span><h4>Fewer conflicts</h4><ul><li>Savepoints in SQL</li><li>Several processes per file</li><li>Quantized vectors</li></ul></div>
+      <div class="phase"><span class="n type">Server</span><h4>Feels like PostgreSQL</h4><ul><li><code class="mono">\d</code> in psql</li><li>COPY</li><li>Read-only accounts</li></ul></div>
     </div>
 
     <div class="intel">
       <h3 class="stencil"><span>Field intelligence: open issues</span><a class="type" style="font-family:'Special Elite';font-size:14px;text-transform:none" href="https://github.com/Youssef-joe/SoldierDB/issues">All issues →</a></h3>
       <ol>
-        <li><span class="num">#3</span><a href="https://github.com/Youssef-joe/SoldierDB/issues/3">Failed statement inside BEGIN…COMMIT keeps its partial writes</a></li>
-        <li><span class="num">#4</span><a href="https://github.com/Youssef-joe/SoldierDB/issues/4">INTEGER overflow wraps silently (arithmetic, SUM, ABS, auto-rowid)</a></li>
-        <li><span class="num">#7</span><a href="https://github.com/Youssef-joe/SoldierDB/issues/7">sql.Engine is not goroutine-safe</a></li>
+        <li><span class="num">#57</span><a href="https://github.com/Youssef-joe/SoldierDB/issues/57">EXPLAIN ANALYZE: rows and time per operator</a></li>
+        <li><span class="num">#50</span><a href="https://github.com/Youssef-joe/SoldierDB/issues/50">Limit the size of the page cache</a></li>
+        <li><span class="num">#55</span><a href="https://github.com/Youssef-joe/SoldierDB/issues/55">Hash join for equality conditions without an index</a></li>
       </ol>
     </div>
   </div>
