@@ -659,6 +659,11 @@ func checkTables(tx *db.Tx) ([]string, error) {
 			if got != want[i] {
 				reportf("index %s has %d entries, %d expected", idx.Name, got, want[i])
 			}
+			if idx.Using == methodHNSW {
+				if err := checkGraph(tx, table, idx); err != nil {
+					reportf("%v", err)
+				}
+			}
 		}
 	}
 	return problems, nil

@@ -79,6 +79,7 @@ type graphMeta struct {
 
 type graphNode struct {
 	id      uint64
+	parent  uint64 // see attach; 0 for the first node
 	layer   int
 	deleted bool
 	pk      []byte
@@ -185,15 +186,18 @@ func (g *graph) flush() error {
 	return g.tx.Set(g.key(graphMetaKey), buf)
 }
 
-// Node record: | deleted (1) | layer (1) | key length (4) | key | vector |.
+const nodeHeader = 14
+
+// Node record: | deleted (1) | layer (1) | key length (4) | parent (8) | key | vector |.
 func encodeNode(n *graphNode) []byte {
-	buf := make([]byte, 0, 6+len(n.pk)+4*len(n.vec))
+	buf := make([]byte, 0, nodeHeader+len(n.pk)+4*len(n.vec))
 	deleted := byte(0)
 	if n.deleted {
 		deleted = 1
 	}
 	buf = append(buf, deleted, byte(n.layer))
 	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(n.pk)))
+	buf = binary.LittleEndian.AppendUint64(buf, n.parent)
 	buf = append(buf, n.pk...)
 	for _, x := range n.vec {
 		buf = binary.LittleEndian.AppendUint32(buf, math.Float32bits(x))
@@ -212,11 +216,14 @@ func (g *graph) node(id uint64) (*graphNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) < 6 || uint64(len(data)-6) < uint64(binary.LittleEndian.Uint32(data[2:])) {
+	if len(data) < nodeHeader || uint64(len(data)-nodeHeader) < uint64(binary.LittleEndian.Uint32(data[2:])) {
 		return nil, g.corrupt("node %d is too short", id)
 	}
-	end := 6 + int(binary.LittleEndian.Uint32(data[2:]))
-	n := &graphNode{id: id, deleted: data[0] != 0, layer: int(data[1]), pk: data[6:end]}
+	end := nodeHeader + int(binary.LittleEndian.Uint32(data[2:]))
+	n := &graphNode{id: id, deleted: data[0] != 0, layer: int(data[1]), parent: binary.LittleEndian.Uint64(data[6:]), pk: data[nodeHeader:end]}
+	if n.parent >= id {
+		return nil, g.corrupt("node %d has the parent %d", id, n.parent)
+	}
 	n.vec = make([]float32, (len(data)-end)/4)
 	for i := range n.vec {
 		n.vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(data[end+4*i:]))
@@ -429,24 +436,67 @@ func (g *graph) search(vec []float32, ef int) ([][]byte, error) {
 	return keys, nil
 }
 
-// pick chooses up to m links from candidates, which are sorted by distance. A
-// candidate that is closer to an already chosen node than to the new one is
-// skipped: it can be reached through that node, and a link in another direction
-// is worth more. Without this rule, tight clusters lose their links to the rest
-// of the graph.
-func (g *graph) pick(candidates []scored, m int) []scored {
-	var chosen, skipped []scored
+// pick adds links from candidates, which are sorted by distance, to chosen until
+// there are m. A candidate that is closer to an already chosen node than to the
+// new one is skipped: it can be reached through that node, and a link in another
+// direction is worth more. Without this rule, tight clusters lose their links to
+// the rest of the graph. The same goes for a copy of a chosen node, or else rows
+// with equal vectors would use up all links for each other.
+func (g *graph) pick(chosen, candidates []scored, m int) []scored {
+	var skipped []scored
 	for _, c := range candidates {
-		if len(chosen) == m {
+		if len(chosen) >= m {
 			break
 		}
-		if slices.ContainsFunc(chosen, func(s scored) bool { return g.dist(c.node.vec, s.node.vec) < c.dist }) {
+		if slices.ContainsFunc(chosen, func(s scored) bool {
+			return g.dist(c.node.vec, s.node.vec) < c.dist || slices.Equal(c.node.vec, s.node.vec)
+		}) {
 			skipped = append(skipped, c)
 		} else {
 			chosen = append(chosen, c)
 		}
 	}
-	return append(chosen, skipped[:min(len(skipped), m-len(chosen))]...)
+	return append(chosen, skipped[:min(len(skipped), max(0, m-len(chosen)))]...)
+}
+
+// attach chooses the parent of a new node.
+//
+// A node that has too many links drops some, and whether anything else links to
+// the dropped neighbour is not checked by the algorithm in the paper. Parts of the
+// graph can so become unreachable, and their rows are never found, however wide the
+// search. Here every node but the first has a parent, which is an older node, and
+// the links between the two are never dropped. So the bottom layer contains a tree
+// of all nodes, and every node can be reached from every other.
+//
+// The parent is the closest of the nodes near the new one that has less than M
+// children, which leaves the parent enough links to choose freely. If all are full,
+// one of their descendants takes the node.
+func (g *graph) attach(n *graphNode, near []scored) (*graphNode, error) {
+	queue := make([]*graphNode, len(near))
+	for i, s := range near {
+		queue[i] = s.node
+	}
+	for ; len(queue) > 0; queue = queue[1:] {
+		links, err := g.neighbours(queue[0].id, 0)
+		if err != nil {
+			return nil, err
+		}
+		var children []*graphNode
+		for _, id := range links {
+			c, err := g.node(id)
+			if err != nil {
+				return nil, err
+			}
+			if c.parent == queue[0].id {
+				children = append(children, c)
+			}
+		}
+		if len(children) < g.idx.M {
+			return queue[0], nil
+		}
+		queue = append(queue, children...)
+	}
+	return nil, g.corrupt("node %d finds no parent", n.id)
 }
 
 func (g *graph) insert(pk []byte, value Value) error {
@@ -480,7 +530,17 @@ func (g *graph) insert(pk []byte, value Value) error {
 		if at, err = g.searchLayer(vec, at, g.idx.EfConstruction, layer, true); err != nil {
 			return err
 		}
-		chosen := g.pick(at, g.idx.M)
+		var chosen []scored
+		if layer == 0 {
+			parent, err := g.attach(n, at)
+			if err != nil {
+				return err
+			}
+			n.parent = parent.id
+			chosen = append(chosen, scored{parent, g.dist(vec, parent.vec)})
+		}
+		others := slices.DeleteFunc(slices.Clone(at), func(s scored) bool { return layer == 0 && s.node.id == n.parent })
+		chosen = g.pick(chosen, others, g.idx.M)
 		links := make([]uint64, len(chosen))
 		for i, s := range chosen {
 			links[i] = s.node.id
@@ -509,13 +569,18 @@ func (g *graph) link(from, to *graphNode, layer int) error {
 	}
 	links = append(slices.Clone(links), to.id)
 	if len(links) > limit {
-		candidates := make([]scored, len(links))
-		for i, id := range links {
+		var kept, candidates []scored
+		for _, id := range links {
 			n, err := g.node(id)
 			if err != nil {
 				return err
 			}
-			candidates[i] = scored{n, g.dist(from.vec, n.vec)}
+			s := scored{n, g.dist(from.vec, n.vec)}
+			if layer == 0 && (n.parent == from.id || from.parent == n.id) {
+				kept = append(kept, s)
+			} else {
+				candidates = append(candidates, s)
+			}
 		}
 		slices.SortStableFunc(candidates, func(a, b scored) int {
 			switch {
@@ -527,7 +592,7 @@ func (g *graph) link(from, to *graphNode, layer int) error {
 			return 0
 		})
 		links = links[:0]
-		for _, s := range g.pick(candidates, limit) {
+		for _, s := range g.pick(kept, candidates, limit) {
 			links = append(links, s.node.id)
 		}
 	}
@@ -627,6 +692,43 @@ func checkGraphRow(tx *db.Tx, table *Table, idx *Index, pk []byte, value Value) 
 	}
 	if n.deleted || !slices.Equal(n.pk, pk) {
 		return g.corrupt("node %d does not belong to the row", id)
+	}
+	return nil
+}
+
+// checkGraph verifies that every node is linked with its parent, in both
+// directions. Parents are older than their children, so all lead to node 1.
+func checkGraph(tx *db.Tx, table *Table, idx *Index) error {
+	g, err := openGraph(tx, table, idx)
+	if err != nil {
+		return err
+	}
+	for id := uint64(1); id <= g.meta.last; id++ {
+		if id%10000 == 0 {
+			clear(g.nodes)
+			clear(g.links)
+		}
+		n, err := g.node(id)
+		if err != nil {
+			return err
+		}
+		if n.parent == 0 {
+			if id != 1 {
+				return g.corrupt("node %d has no parent", id)
+			}
+			continue
+		}
+		down, err := g.neighbours(n.parent, 0)
+		if err != nil {
+			return err
+		}
+		up, err := g.neighbours(id, 0)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(down, id) || !slices.Contains(up, n.parent) {
+			return g.corrupt("node %d is not linked with its parent", id)
+		}
 	}
 	return nil
 }

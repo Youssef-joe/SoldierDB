@@ -175,3 +175,75 @@ func TestHNSWEdgeCases(t *testing.T) {
 	wantError(t, e, `INSERT INTO v VALUES (6, VECTOR(0, 0))`, "zero vector")
 	queryCases(t, e, [][2]string{{`SELECT COUNT(*) FROM v`, "1"}, {`PRAGMA integrity_check`, "ok"}})
 }
+
+// Every vector must be reachable, or its row is never found, however wide the
+// search. Equal vectors, and vectors that arrive sorted by cluster as in most real
+// data, are what cuts a graph into pieces.
+func TestHNSWReachesEverything(t *testing.T) {
+	const n, dim, groups = 1500, 16, 15
+	for _, spread := range []float64{0, 0.001, 0.3} {
+		for _, sorted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("spread %g sorted %v", spread, sorted), func(t *testing.T) {
+				t.Parallel()
+				rng := rand.New(rand.NewSource(3))
+				centers := clustered(rng, groups, dim, groups)
+				vectors := make([][]float32, n)
+				for i := range vectors {
+					c := i % groups
+					if sorted {
+						c = i * groups / n
+					}
+					vectors[i] = make([]float32, dim)
+					for j := range vectors[i] {
+						vectors[i][j] = centers[c][j] + float32(spread*rng.NormFloat64())
+					}
+				}
+				e, _ := vectorTable(t, vectors)
+				defer e.Close()
+				mustExec(t, e, `CREATE INDEX i ON v USING hnsw (e) WITH (m = 4, ef_construction = 20)`)
+
+				count := func() {
+					t.Helper()
+					tx, err := e.DB().Begin(false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback()
+					table, err := LoadTable(tx, "v")
+					if err != nil {
+						t.Fatal(err)
+					}
+					g, err := openGraph(tx, table, &table.Indexes[0])
+					if err != nil {
+						t.Fatal(err)
+					}
+					seen := map[uint64]bool{g.meta.entry: true}
+					for queue := []uint64{g.meta.entry}; len(queue) > 0; queue = queue[1:] {
+						links, err := g.neighbours(queue[0], 0)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if len(links) > 8 {
+							t.Fatalf("node %d has %d links", queue[0], len(links))
+						}
+						for _, id := range links {
+							if !seen[id] {
+								seen[id] = true
+								queue = append(queue, id)
+							}
+						}
+					}
+					if len(seen) != int(g.meta.last) {
+						t.Errorf("%d of %d nodes can be reached", len(seen), g.meta.last)
+					}
+				}
+				count()
+				mustExec(t, e, `DELETE FROM v WHERE id % 3 = 0; UPDATE v SET e = (SELECT e FROM v WHERE id = 1) WHERE id % 7 = 0`)
+				count()
+				if problems, err := e.Check(); err != nil || len(problems) > 0 {
+					t.Error(problems, err)
+				}
+			})
+		}
+	}
+}
