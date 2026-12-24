@@ -1,20 +1,23 @@
 package sql
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strings"
 	"unicode/utf8"
 )
 
-// evalContext supplies the row and optional group a expression is evaluated
-// against. A zero context is valid and only permits constant expressions; the
-// catalog uses it to evaluate DEFAULT values.
+// ErrOverflow is returned when the result of an integer calculation does not fit
+// into 64 bits.
+var ErrOverflow = errors.New("sql: integer overflow")
+
+// evalContext supplies the row that columns refer to. A zero context permits only
+// expressions without columns.
 type evalContext struct {
-	table *Table
-	row   []Value
-	rows  [][]Value
-	group bool
+	row []Value
+	// outer is the context of the enclosing query, for subqueries.
+	outer *evalContext
 }
 
 // evalExpr evaluates e in ctx.
@@ -23,18 +26,17 @@ func evalExpr(e Expr, ctx *evalContext) (Value, error) {
 	case *Literal:
 		return x.Value, nil
 
-	case *ColumnRef:
-		if ctx == nil || ctx.table == nil || ctx.row == nil {
-			return Value{}, fmt.Errorf("sql: column %q is not available in this context", x.Name)
+	case *boundParam:
+		return x.Value, nil
+
+	case *boundColumn:
+		for depth := x.depth; depth > 0; depth-- {
+			ctx = ctx.outer
 		}
-		if x.Table != "" && !strings.EqualFold(x.Table, ctx.table.Name) {
-			return Value{}, fmt.Errorf("sql: unknown table %q", x.Table)
-		}
-		idx, ok := ctx.table.ColumnIndex(x.Name)
-		if !ok {
-			return Value{}, fmt.Errorf("%w: %s", ErrColumnNotFound, x.Name)
-		}
-		return ctx.row[idx], nil
+		return ctx.row[x.index], nil
+
+	case *boundSubquery:
+		return x.eval(ctx)
 
 	case *Unary:
 		operand, err := evalExpr(x.Operand, ctx)
@@ -54,6 +56,9 @@ func evalExpr(e Expr, ctx *evalContext) (Value, error) {
 			}
 			switch operand.Type {
 			case IntegerType:
+				if operand.Int == math.MinInt64 {
+					return Value{}, ErrOverflow
+				}
 				return IntValue(-operand.Int), nil
 			case RealType:
 				return RealValue(-operand.Real), nil
@@ -164,10 +169,8 @@ func evalExpr(e Expr, ctx *evalContext) (Value, error) {
 
 	case *FuncCall:
 		if isAggregateName(x.Name) {
-			if ctx == nil || !ctx.group {
-				return Value{}, fmt.Errorf("sql: aggregate %s is not allowed here", x.Name)
-			}
-			return evalAggregate(x, ctx)
+			// Where aggregates are allowed the planner has replaced them.
+			return Value{}, fmt.Errorf("sql: aggregate %s is not allowed here", x.Name)
 		}
 		return evalScalar(x, ctx)
 
@@ -266,24 +269,11 @@ func evalArithmetic(op string, a, b Value) (Value, error) {
 	}
 
 	if a.Type == IntegerType && b.Type == IntegerType {
-		switch op {
-		case "+":
-			return IntValue(a.Int + b.Int), nil
-		case "-":
-			return IntValue(a.Int - b.Int), nil
-		case "*":
-			return IntValue(a.Int * b.Int), nil
-		case "/":
-			if b.Int == 0 {
-				return Value{}, fmt.Errorf("sql: division by zero")
-			}
-			return IntValue(a.Int / b.Int), nil
-		case "%":
-			if b.Int == 0 {
-				return Value{}, fmt.Errorf("sql: division by zero")
-			}
-			return IntValue(a.Int % b.Int), nil
+		n, err := intArithmetic(op, a.Int, b.Int)
+		if err != nil {
+			return Value{}, err
 		}
+		return IntValue(n), nil
 	}
 
 	af, bf := a.asFloat(), b.asFloat()
@@ -308,6 +298,46 @@ func evalArithmetic(op string, a, b Value) (Value, error) {
 	return Value{}, fmt.Errorf("sql: unknown operator %q", op)
 }
 
+// intArithmetic calculates a op b and reports an error instead of wrapping
+// around.
+func intArithmetic(op string, a, b int64) (int64, error) {
+	switch op {
+	case "+":
+		if sum := a + b; (sum > a) == (b > 0) {
+			return sum, nil
+		}
+	case "-":
+		if diff := a - b; (diff < a) == (b > 0) {
+			return diff, nil
+		}
+	case "*":
+		if a == 0 || b == 0 {
+			return 0, nil
+		}
+		// Dividing back finds every overflow except MinInt64 * -1, which wraps
+		// around to itself.
+		product := a * b
+		if product/b == a && !(a == -1 && b == math.MinInt64) && !(b == -1 && a == math.MinInt64) {
+			return product, nil
+		}
+	case "/":
+		if b == 0 {
+			return 0, fmt.Errorf("sql: division by zero")
+		}
+		if a != math.MinInt64 || b != -1 {
+			return a / b, nil
+		}
+	case "%":
+		if b == 0 {
+			return 0, fmt.Errorf("sql: division by zero")
+		}
+		return a % b, nil
+	default:
+		return 0, fmt.Errorf("sql: unknown operator %q", op)
+	}
+	return 0, ErrOverflow
+}
+
 // isAggregateName reports whether name is an aggregate function.
 func isAggregateName(name string) bool {
 	switch strings.ToUpper(name) {
@@ -327,228 +357,6 @@ func isScalarName(name string) bool {
 	default:
 		return false
 	}
-}
-
-// validateExpr checks column references and function names against a schema.
-// It runs before any rows are read so unknown columns fail even on an empty
-// table. A nil table means the expression is evaluated without a FROM clause.
-func validateExpr(e Expr, table *Table) error {
-	switch x := e.(type) {
-	case *Literal:
-		return nil
-	case *ColumnRef:
-		if table == nil {
-			return fmt.Errorf("%w: %s (no FROM clause)", ErrColumnNotFound, x.Name)
-		}
-		if x.Table != "" && !strings.EqualFold(x.Table, table.Name) {
-			return fmt.Errorf("sql: unknown table %q", x.Table)
-		}
-		if _, ok := table.ColumnIndex(x.Name); !ok {
-			return fmt.Errorf("%w: %s", ErrColumnNotFound, x.Name)
-		}
-		return nil
-	case *Binary:
-		if err := validateExpr(x.Left, table); err != nil {
-			return err
-		}
-		return validateExpr(x.Right, table)
-	case *Unary:
-		return validateExpr(x.Operand, table)
-	case *FuncCall:
-		if isAggregateName(x.Name) {
-			if x.Star {
-				if strings.ToUpper(x.Name) != "COUNT" {
-					return fmt.Errorf("sql: %s(*) is not valid", x.Name)
-				}
-				return nil
-			}
-			if len(x.Args) != 1 {
-				return fmt.Errorf("sql: %s expects exactly one argument", x.Name)
-			}
-			name := strings.ToUpper(x.Name)
-			if name == "SUM" || name == "AVG" {
-				if typ, ok := staticType(x.Args[0], table); ok && typ != IntegerType && typ != RealType {
-					return fmt.Errorf("sql: %s requires a numeric argument", name)
-				}
-			}
-			return validateExpr(x.Args[0], table)
-		}
-		if !isScalarName(x.Name) {
-			return fmt.Errorf("sql: unknown function %q", x.Name)
-		}
-		for _, arg := range x.Args {
-			if err := validateExpr(arg, table); err != nil {
-				return err
-			}
-		}
-		return nil
-	case *IsNull:
-		return validateExpr(x.Operand, table)
-	case *In:
-		if err := validateExpr(x.Operand, table); err != nil {
-			return err
-		}
-		for _, item := range x.List {
-			if err := validateExpr(item, table); err != nil {
-				return err
-			}
-		}
-		return nil
-	case *Between:
-		if err := validateExpr(x.Operand, table); err != nil {
-			return err
-		}
-		if err := validateExpr(x.Low, table); err != nil {
-			return err
-		}
-		return validateExpr(x.High, table)
-	case *Like:
-		if err := validateExpr(x.Operand, table); err != nil {
-			return err
-		}
-		return validateExpr(x.Pattern, table)
-	default:
-		return fmt.Errorf("sql: unsupported expression %T", e)
-	}
-}
-
-func staticType(e Expr, table *Table) (DataType, bool) {
-	switch x := e.(type) {
-	case *Literal:
-		if x.Value.Null {
-			return 0, false
-		}
-		return x.Value.Type, true
-	case *ColumnRef:
-		if table == nil {
-			return 0, false
-		}
-		if idx, ok := table.ColumnIndex(x.Name); ok {
-			return table.Columns[idx].Type, true
-		}
-	}
-	return 0, false
-}
-
-// containsAggregate reports whether e contains an aggregate function call.
-func containsAggregate(e Expr) bool {
-	switch x := e.(type) {
-	case *FuncCall:
-		if isAggregateName(x.Name) {
-			return true
-		}
-		for _, arg := range x.Args {
-			if containsAggregate(arg) {
-				return true
-			}
-		}
-	case *Binary:
-		return containsAggregate(x.Left) || containsAggregate(x.Right)
-	case *Unary:
-		return containsAggregate(x.Operand)
-	case *IsNull:
-		return containsAggregate(x.Operand)
-	case *In:
-		if containsAggregate(x.Operand) {
-			return true
-		}
-		for _, item := range x.List {
-			if containsAggregate(item) {
-				return true
-			}
-		}
-	case *Between:
-		return containsAggregate(x.Operand) || containsAggregate(x.Low) || containsAggregate(x.High)
-	case *Like:
-		return containsAggregate(x.Operand) || containsAggregate(x.Pattern)
-	}
-	return false
-}
-
-func evalAggregate(call *FuncCall, ctx *evalContext) (Value, error) {
-	name := strings.ToUpper(call.Name)
-	if name == "COUNT" && call.Star {
-		return IntValue(int64(len(ctx.rows))), nil
-	}
-	if len(call.Args) != 1 {
-		return Value{}, fmt.Errorf("sql: %s expects exactly one argument", name)
-	}
-	arg := call.Args[0]
-	if containsAggregate(arg) {
-		return Value{}, fmt.Errorf("sql: aggregate functions cannot be nested")
-	}
-
-	child := &evalContext{table: ctx.table}
-	var (
-		count   int64
-		sumInt  int64
-		sumF    float64
-		isReal  bool
-		best    Value
-		hasBest bool
-	)
-
-	for _, row := range ctx.rows {
-		child.row = row
-		v, err := evalExpr(arg, child)
-		if err != nil {
-			return Value{}, err
-		}
-		if v.Null {
-			continue
-		}
-		switch name {
-		case "COUNT":
-			count++
-		case "SUM", "AVG":
-			if !v.numeric() {
-				return Value{}, fmt.Errorf("sql: %s requires a numeric argument", name)
-			}
-			count++
-			if v.Type == RealType {
-				isReal = true
-			}
-			sumInt += v.Int
-			sumF += v.asFloat()
-		case "MIN", "MAX":
-			if !hasBest {
-				best = v
-				hasBest = true
-				continue
-			}
-			cmp, err := CompareValues(v, best)
-			if err != nil {
-				return Value{}, err
-			}
-			if (name == "MIN" && cmp < 0) || (name == "MAX" && cmp > 0) {
-				best = v
-			}
-		}
-	}
-
-	switch name {
-	case "COUNT":
-		return IntValue(count), nil
-	case "SUM":
-		if count == 0 {
-			return NullValue(), nil
-		}
-		if isReal {
-			return RealValue(sumF), nil
-		}
-		return IntValue(sumInt), nil
-	case "AVG":
-		if count == 0 {
-			return NullValue(), nil
-		}
-		return RealValue(sumF / float64(count)), nil
-	case "MIN", "MAX":
-		if !hasBest {
-			return NullValue(), nil
-		}
-		return best, nil
-	}
-	return Value{}, fmt.Errorf("sql: unknown aggregate %q", call.Name)
 }
 
 func evalScalar(call *FuncCall, ctx *evalContext) (Value, error) {
@@ -580,6 +388,9 @@ func evalScalar(call *FuncCall, ctx *evalContext) (Value, error) {
 				return Value{}, fmt.Errorf("sql: VECTOR components must be finite")
 			}
 			vector[i] = float32(component)
+			if math.IsInf(float64(vector[i]), 0) {
+				return Value{}, fmt.Errorf("sql: VECTOR component %v is out of range", component)
+			}
 		}
 		return VectorValue(vector), nil
 
@@ -666,6 +477,9 @@ func evalScalar(call *FuncCall, ctx *evalContext) (Value, error) {
 		}
 		switch args[0].Type {
 		case IntegerType:
+			if args[0].Int == math.MinInt64 {
+				return Value{}, ErrOverflow
+			}
 			if args[0].Int < 0 {
 				return IntValue(-args[0].Int), nil
 			}
@@ -691,13 +505,12 @@ func evalScalar(call *FuncCall, ctx *evalContext) (Value, error) {
 			if args[1].Type != IntegerType {
 				return Value{}, fmt.Errorf("sql: ROUND digits must be INTEGER")
 			}
-			digits = int(args[1].Int)
+			digits = int(max(-400, min(args[1].Int, 400)))
 		}
 		if args[0].Type == IntegerType && digits >= 0 {
 			return args[0], nil
 		}
-		scale := math.Pow(10, float64(digits))
-		return RealValue(math.Round(args[0].asFloat()*scale) / scale), nil
+		return RealValue(roundTo(args[0].asFloat(), digits)), nil
 
 	case "COALESCE", "IFNULL":
 		if len(args) == 0 {
@@ -737,46 +550,54 @@ func evalScalar(call *FuncCall, ctx *evalContext) (Value, error) {
 	}
 }
 
-// likeMatch implements SQL LIKE with % and _ wildcards.
-func likeMatch(s, pattern string) bool {
-	sr := []rune(s)
-	pr := []rune(pattern)
-	// Dynamic programming over prefixes.
-	memo := make([][]int8, len(sr)+1)
-	for i := range memo {
-		memo[i] = make([]int8, len(pr)+1)
-		for j := range memo[i] {
-			memo[i][j] = -1
+func roundTo(x float64, digits int) float64 {
+	if digits < 0 {
+		scale := math.Pow(10, float64(-digits))
+		if math.IsInf(scale, 0) {
+			return 0
 		}
+		return math.Round(x/scale) * scale
 	}
-	var match func(i, j int) bool
-	match = func(i, j int) bool {
-		if memo[i][j] != -1 {
-			return memo[i][j] == 1
-		}
-		var result bool
-		switch {
-		case j == len(pr):
-			result = i == len(sr)
-		case pr[j] == '%':
-			result = match(i, j+1) || (i < len(sr) && match(i+1, j))
-		case pr[j] == '_':
-			result = i < len(sr) && match(i+1, j+1)
-		default:
-			result = i < len(sr) && sr[i] == pr[j] && match(i+1, j+1)
-		}
-		if result {
-			memo[i][j] = 1
-		} else {
-			memo[i][j] = 0
-		}
-		return result
+	scaled := x * math.Pow(10, float64(digits))
+	if math.IsInf(scaled, 0) || math.IsNaN(scaled) {
+		return x // it has no digits that far behind the point
 	}
-	return match(0, 0)
+	return math.Round(scaled) / math.Pow(10, float64(digits))
 }
 
-// parseOrdinal returns the integer value of a literal used for ORDER BY
-// ordinals, or zero if expr is not an integer literal.
+// likeMatch implements SQL LIKE with % and _ wildcards. It goes through s once
+// and, when something does not fit, goes back to the last % and lets it take one
+// more character. An earlier % never has to be tried again.
+func likeMatch(s, pattern string) bool {
+	si, pi := 0, 0
+	starS, starP := 0, -1
+	for si < len(s) {
+		if pi < len(pattern) {
+			if pattern[pi] == '%' {
+				pi++
+				starS, starP = si, pi
+				continue
+			}
+			sr, sn := utf8.DecodeRuneInString(s[si:])
+			pr, pn := utf8.DecodeRuneInString(pattern[pi:])
+			if pattern[pi] == '_' || (sr == pr && s[si:si+sn] == pattern[pi:pi+pn]) {
+				si += sn
+				pi += pn
+				continue
+			}
+		}
+		if starP < 0 {
+			return false
+		}
+		_, n := utf8.DecodeRuneInString(s[starS:])
+		starS += n
+		si, pi = starS, starP
+	}
+	return strings.Trim(pattern[pi:], "%") == ""
+}
+
+// parseOrdinal returns the value of an integer literal, which in ORDER BY is the
+// position of a column.
 func parseOrdinal(e Expr) (int, bool) {
 	lit, ok := e.(*Literal)
 	if !ok || lit.Value.Null || lit.Value.Type != IntegerType {

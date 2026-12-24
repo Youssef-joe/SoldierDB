@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ var (
 var (
 	schemaPrefix = []byte("!schema/")
 	rowPrefixKey = []byte("!row/")
+	rowIDPrefix  = []byte("!rowid/")
 )
 
 // Column describes one column of a table.
@@ -35,14 +37,21 @@ type Column struct {
 	Unique     bool
 	Hidden     bool
 	Default    *Value
+	// Added marks a column from ALTER TABLE. Rows written before it end without
+	// a value for it and read as the default.
+	Added bool `json:",omitempty"`
 }
 
 // Table is a stored schema.
 type Table struct {
-	Name      string
-	Columns   []Column
-	PK        int
-	NextRowID int64
+	Name    string
+	Columns []Column
+	PK      int
+	// NextRowID is only used by files from before 0.2. The counter now has a key
+	// of its own, see rowIDKey, so that an INSERT does not write the schema.
+	NextRowID   int64
+	Indexes     []Index `json:",omitempty"`
+	NextIndexID uint32  `json:",omitempty"`
 }
 
 // ColumnIndex finds a column by name, case-insensitively.
@@ -76,12 +85,9 @@ func tableRowPrefix(name string) []byte {
 	return append(prefix, '/')
 }
 
-func rowKey(name string, pk []byte) []byte {
-	prefix := tableRowPrefix(name)
-	key := make([]byte, 0, len(prefix)+len(pk))
-	key = append(key, prefix...)
-	key = append(key, pk...)
-	return key
+// rowIDKey is where a table without a primary key keeps its next rowid.
+func rowIDKey(name string) []byte {
+	return append(bytes.Clone(rowIDPrefix), hex.EncodeToString([]byte(strings.ToLower(name)))...)
 }
 
 func prefixEnd(prefix []byte) []byte {
@@ -145,25 +151,63 @@ func ListTables(tx *db.Tx) ([]*Table, error) {
 	return tables, nil
 }
 
-// DropTableSchema removes a table's schema and all of its rows.
+// DropTableSchema removes a table's schema, all of its rows and its indexes.
 func DropTableSchema(tx *db.Tx, table *Table) error {
-	prefix := tableRowPrefix(table.Name)
-	var keys [][]byte
-	if err := tx.Scan(prefix, prefixEnd(prefix), func(key, _ []byte) bool {
-		keys = append(keys, append([]byte(nil), key...))
-		return true
-	}); err != nil {
+	for i := range table.Indexes {
+		if err := dropIndexData(tx, table, &table.Indexes[i]); err != nil {
+			return err
+		}
+	}
+	if err := deletePrefix(tx, tableRowPrefix(table.Name)); err != nil {
 		return err
 	}
-	for _, key := range keys {
-		tx.Delete(key)
-	}
+	tx.Delete(rowIDKey(table.Name))
 	tx.Delete(schemaKey(table.Name))
 	return nil
 }
 
+// buildColumn validates a column definition.
+func (b *binder) buildColumn(def ColumnDef) (Column, error) {
+	col := Column{
+		Name:       def.Name,
+		Type:       def.Type,
+		PrimaryKey: def.PrimaryKey,
+		NotNull:    def.NotNull || def.PrimaryKey,
+		Unique:     def.Unique,
+		VectorDim:  def.VectorDim,
+	}
+	if col.Type == VectorType && col.VectorDim <= 0 {
+		return col, fmt.Errorf("sql: VECTOR columns require a positive dimension")
+	}
+	if col.Type == VectorType && col.Unique {
+		return col, fmt.Errorf("sql: a VECTOR column cannot be UNIQUE")
+	}
+	if def.Default == nil {
+		return col, nil
+	}
+	expr, err := b.bind(def.Default, nil)
+	if err != nil {
+		return col, fmt.Errorf("sql: default for %s: %w", def.Name, err)
+	}
+	if err := b.typeParam(expr, col); err != nil {
+		return col, err
+	}
+	value, err := evalExpr(expr, &evalContext{})
+	if err != nil {
+		return col, fmt.Errorf("sql: default for %s: %w", def.Name, err)
+	}
+	if value, err = CoerceColumn(value, col); err != nil {
+		return col, fmt.Errorf("sql: default for %s: %w", def.Name, err)
+	}
+	if value.Null && col.NotNull {
+		return col, fmt.Errorf("sql: default for NOT NULL column %s cannot be NULL", def.Name)
+	}
+	col.Default = &value
+	return col, nil
+}
+
 // buildTable validates a CREATE TABLE statement and produces a schema.
-func buildTable(stmt *CreateTable) (*Table, error) {
+func (b *binder) buildTable(stmt *CreateTable) (*Table, error) {
 	if len(stmt.Columns) == 0 {
 		return nil, fmt.Errorf("sql: table %s needs at least one column", stmt.Name)
 	}
@@ -175,33 +219,9 @@ func buildTable(stmt *CreateTable) (*Table, error) {
 			return nil, fmt.Errorf("sql: duplicate column %q", def.Name)
 		}
 		seen[key] = true
-		col := Column{
-			Name:       def.Name,
-			Type:       def.Type,
-			PrimaryKey: def.PrimaryKey,
-			NotNull:    def.NotNull,
-			Unique:     def.Unique,
-			VectorDim:  def.VectorDim,
-		}
-		if col.Type == VectorType && col.VectorDim <= 0 {
-			return nil, fmt.Errorf("sql: VECTOR columns require a positive dimension")
-		}
-		if col.PrimaryKey {
-			col.NotNull = true
-		}
-		if def.Default != nil {
-			value, err := evalExpr(def.Default, &evalContext{})
-			if err != nil {
-				return nil, fmt.Errorf("sql: default for %s: %w", def.Name, err)
-			}
-			value, err = CoerceColumn(value, col)
-			if err != nil {
-				return nil, fmt.Errorf("sql: default for %s: %w", def.Name, err)
-			}
-			if value.Null && col.NotNull {
-				return nil, fmt.Errorf("sql: default for NOT NULL column %s cannot be NULL", def.Name)
-			}
-			col.Default = &value
+		col, err := b.buildColumn(def)
+		if err != nil {
+			return nil, err
 		}
 		table.Columns = append(table.Columns, col)
 	}

@@ -2,6 +2,7 @@ package sql
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -11,7 +12,34 @@ type Parser struct {
 	lexer *Lexer
 	tok   Token
 	ahead []Token
+
+	// depth is the current nesting of expressions and subqueries.
+	depth int
+	// params is the number of parameters in the current statement, and
+	// numbered says that they are written $1 and not ?.
+	params   int
+	numbered bool
 }
+
+const (
+	// maxDepth and maxChain bound how deep an expression tree can get. The
+	// executor walks it recursively, and a Go program cannot recover from a
+	// stack overflow.
+	maxDepth = 500
+	maxChain = 10000
+	// maxParams is the limit of the PostgreSQL protocol.
+	maxParams = 65535
+)
+
+func (p *Parser) enter() error {
+	p.depth++
+	if p.depth > maxDepth {
+		return p.errorf("expression is nested too deeply")
+	}
+	return nil
+}
+
+func (p *Parser) leave() { p.depth-- }
 
 // NewParser creates a parser and reads the first token.
 func NewParser(input string) (*Parser, error) {
@@ -24,11 +52,29 @@ func NewParser(input string) (*Parser, error) {
 
 // Parse parses one or more semicolon-separated statements.
 func Parse(input string) ([]Statement, error) {
-	p, err := NewParser(input)
+	list, err := parseAll(input)
 	if err != nil {
 		return nil, err
 	}
 	var stmts []Statement
+	for _, p := range list {
+		stmts = append(stmts, p.stmt)
+	}
+	return stmts, nil
+}
+
+// parsed is a statement with the number of its parameters.
+type parsed struct {
+	stmt   Statement
+	params int
+}
+
+func parseAll(input string) ([]parsed, error) {
+	p, err := NewParser(input)
+	if err != nil {
+		return nil, err
+	}
+	var stmts []parsed
 	for {
 		for p.isSymbol(";") {
 			if err := p.next(); err != nil {
@@ -38,11 +84,12 @@ func Parse(input string) ([]Statement, error) {
 		if p.tok.Kind == TokenEOF {
 			return stmts, nil
 		}
+		p.params, p.numbered = 0, false
 		stmt, err := p.parseStatement()
 		if err != nil {
 			return nil, err
 		}
-		stmts = append(stmts, stmt)
+		stmts = append(stmts, parsed{stmt, p.params})
 		if p.isSymbol(";") {
 			if err := p.next(); err != nil {
 				return nil, err
@@ -103,6 +150,61 @@ func (p *Parser) isKeyword(kw string) bool {
 	return p.tok.Kind == TokenKeyword && p.tok.Text == kw
 }
 
+// isWord reports whether the token is a word of the grammar that is not reserved.
+// Reserving it would break tables that already use it as a name.
+func (p *Parser) isWord(word string) bool { return tokenIsWord(p.tok, word) }
+
+func tokenIsWord(tok Token, word string) bool {
+	return !tok.Quoted && (tok.Kind == TokenIdent || tok.Kind == TokenKeyword) && strings.EqualFold(tok.Text, word)
+}
+
+func (p *Parser) acceptWord(word string) (bool, error) {
+	if !p.isWord(word) {
+		return false, nil
+	}
+	return true, p.next()
+}
+
+func (p *Parser) expectWord(word string) error {
+	if !p.isWord(word) {
+		return p.errorf("expected %s, got %s", word, p.tok)
+	}
+	return p.next()
+}
+
+// parseIfExists parses an optional IF EXISTS, or IF NOT EXISTS.
+func (p *Parser) parseIfExists(not bool) (bool, error) {
+	if found, err := p.acceptKeyword("IF"); !found || err != nil {
+		return false, err
+	}
+	if not {
+		if err := p.expectKeyword("NOT"); err != nil {
+			return false, err
+		}
+	}
+	return true, p.expectKeyword("EXISTS")
+}
+
+// parseNames parses a parenthesized list of names.
+func (p *Parser) parseNames() ([]string, error) {
+	if err := p.expectSymbol("("); err != nil {
+		return nil, err
+	}
+	var names []string
+	for {
+		name, err := p.parseName()
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+		if more, err := p.acceptSymbol(","); err != nil {
+			return nil, err
+		} else if !more {
+			return names, p.expectSymbol(")")
+		}
+	}
+}
+
 func (p *Parser) isSymbol(sym string) bool {
 	return p.tok.Kind == TokenSymbol && p.tok.Text == sym
 }
@@ -156,32 +258,29 @@ func (p *Parser) parseStatement() (Statement, error) {
 		case "INSERT":
 			return p.parseInsert()
 		case "SELECT":
-			return p.parseSelect()
+			sel, err := p.parseSelect()
+			if err != nil {
+				return nil, err
+			}
+			return sel, nil
 		case "UPDATE":
 			return p.parseUpdate()
 		case "DELETE":
 			return p.parseDelete()
 		case "BEGIN":
-			if err := p.next(); err != nil {
-				return nil, err
-			}
-			_, err := p.acceptKeyword("TRANSACTION")
-			return &Begin{}, err
+			return p.parseBegin()
 		case "COMMIT":
-			if err := p.next(); err != nil {
-				return nil, err
-			}
-			_, err := p.acceptKeyword("TRANSACTION")
-			return &Commit{}, err
+			return &Commit{}, p.skipTransactionWord()
 		case "ROLLBACK":
-			if err := p.next(); err != nil {
-				return nil, err
-			}
-			_, err := p.acceptKeyword("TRANSACTION")
-			return &Rollback{}, err
+			return &Rollback{}, p.skipTransactionWord()
 		case "SHOW":
 			if err := p.next(); err != nil {
 				return nil, err
+			}
+			if found, err := p.acceptWord("INDEXES"); err != nil {
+				return nil, err
+			} else if found {
+				return p.parseShowIndexes()
 			}
 			if err := p.expectKeyword("TABLES"); err != nil {
 				return nil, err
@@ -198,15 +297,212 @@ func (p *Parser) parseStatement() (Statement, error) {
 			return &Describe{Table: name}, nil
 		}
 	}
+	switch {
+	case p.isWord("EXPLAIN"):
+		if err := p.next(); err != nil {
+			return nil, err
+		}
+		if p.isWord("EXPLAIN") {
+			return nil, p.errorf("EXPLAIN cannot be nested")
+		}
+		stmt, err := p.parseStatement()
+		if err != nil {
+			return nil, err
+		}
+		return &Explain{Statement: stmt}, nil
+	case p.isWord("ALTER"):
+		return p.parseAlter()
+	case p.isWord("PRAGMA"):
+		return p.parsePragma()
+	case p.isWord("VACUUM"):
+		return &Vacuum{}, p.next()
+	}
 	return nil, p.errorf("unexpected %s at start of statement", p.tok)
+}
+
+func (p *Parser) skipTransactionWord() error {
+	if err := p.next(); err != nil {
+		return err
+	}
+	_, err := p.acceptKeyword("TRANSACTION")
+	return err
+}
+
+func (p *Parser) parseBegin() (Statement, error) {
+	if err := p.next(); err != nil { // BEGIN
+		return nil, err
+	}
+	stmt := &Begin{}
+	for word, mode := range map[string]BeginMode{"CONCURRENT": BeginConcurrent, "EXCLUSIVE": BeginExclusive, "IMMEDIATE": BeginExclusive} {
+		if found, err := p.acceptWord(word); err != nil {
+			return nil, err
+		} else if found {
+			stmt.Mode = mode
+			break
+		}
+	}
+	_, err := p.acceptKeyword("TRANSACTION")
+	return stmt, err
+}
+
+func (p *Parser) parseShowIndexes() (Statement, error) {
+	stmt := &ShowIndexes{}
+	found, err := p.acceptKeyword("FROM")
+	if found && err == nil {
+		stmt.Table, err = p.parseName()
+	}
+	return stmt, err
+}
+
+func (p *Parser) parseAlter() (Statement, error) {
+	if err := p.next(); err != nil { // ALTER
+		return nil, err
+	}
+	if err := p.expectKeyword("TABLE"); err != nil {
+		return nil, err
+	}
+	stmt := &AddColumn{}
+	var err error
+	if stmt.Table, err = p.parseName(); err != nil {
+		return nil, err
+	}
+	if !p.isWord("ADD") {
+		return nil, p.errorf("only ALTER TABLE ... ADD COLUMN is supported")
+	}
+	if err := p.next(); err != nil {
+		return nil, err
+	}
+	if _, err := p.acceptWord("COLUMN"); err != nil {
+		return nil, err
+	}
+	stmt.Column, err = p.parseColumnDef()
+	return stmt, err
+}
+
+func (p *Parser) parsePragma() (Statement, error) {
+	if err := p.next(); err != nil { // PRAGMA
+		return nil, err
+	}
+	name, err := p.parseName()
+	if err != nil {
+		return nil, err
+	}
+	stmt := &Pragma{Name: strings.ToLower(name)}
+	if found, err := p.acceptSymbol("="); err != nil {
+		return nil, err
+	} else if found {
+		n, err := p.parseInt()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Value = &n
+	}
+	return stmt, nil
+}
+
+func (p *Parser) parseCreateIndex(unique bool) (Statement, error) {
+	if err := p.expectKeyword("INDEX"); err != nil {
+		return nil, err
+	}
+	stmt := &CreateIndex{Unique: unique, Using: "btree"}
+	var err error
+	if stmt.IfNotExists, err = p.parseIfExists(true); err != nil {
+		return nil, err
+	}
+	if stmt.Name, err = p.parseName(); err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("ON"); err != nil {
+		return nil, err
+	}
+	if stmt.Table, err = p.parseName(); err != nil {
+		return nil, err
+	}
+	if found, err := p.acceptWord("USING"); err != nil {
+		return nil, err
+	} else if found {
+		method, err := p.parseName()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Using = strings.ToLower(method)
+		if stmt.Using != "btree" && stmt.Using != "hnsw" {
+			return nil, p.errorf("unknown index method %q, expected btree or hnsw", method)
+		}
+	}
+	if stmt.Using == "hnsw" {
+		return stmt, p.parseHNSW(stmt)
+	}
+	stmt.Columns, err = p.parseNames()
+	return stmt, err
+}
+
+// parseHNSW parses (column [metric]) [WITH (name = number, ...)].
+func (p *Parser) parseHNSW(stmt *CreateIndex) error {
+	if stmt.Unique {
+		return p.errorf("an hnsw index cannot be UNIQUE")
+	}
+	if err := p.expectSymbol("("); err != nil {
+		return err
+	}
+	column, err := p.parseName()
+	if err != nil {
+		return err
+	}
+	stmt.Columns = []string{column}
+	stmt.Metric = metricEuclidean
+	if !p.isSymbol(")") {
+		name, err := p.parseName()
+		if err != nil {
+			return err
+		}
+		switch strings.ToLower(name) {
+		case metricEuclidean, metricCosine, metricInnerProduct:
+			stmt.Metric = strings.ToLower(name)
+		default:
+			return p.errorf("unknown distance %q, expected euclidean, cosine or inner_product", name)
+		}
+	}
+	if err := p.expectSymbol(")"); err != nil {
+		return err
+	}
+	if found, err := p.acceptWord("WITH"); !found || err != nil {
+		return err
+	}
+	if err := p.expectSymbol("("); err != nil {
+		return err
+	}
+	stmt.Options = make(map[string]int)
+	for {
+		name, err := p.parseName()
+		if err != nil {
+			return err
+		}
+		if err := p.expectSymbol("="); err != nil {
+			return err
+		}
+		if stmt.Options[strings.ToLower(name)], err = p.parseInt(); err != nil {
+			return err
+		}
+		if more, err := p.acceptSymbol(","); err != nil {
+			return err
+		} else if !more {
+			return p.expectSymbol(")")
+		}
+	}
 }
 
 func (p *Parser) parseCreate() (Statement, error) {
 	if err := p.next(); err != nil { // CREATE
 		return nil, err
 	}
+	if unique, err := p.acceptKeyword("UNIQUE"); err != nil {
+		return nil, err
+	} else if unique || p.isKeyword("INDEX") {
+		return p.parseCreateIndex(unique)
+	}
 	if !p.isKeyword("TABLE") {
-		return nil, p.errorf("only CREATE TABLE is supported")
+		return nil, p.errorf("expected TABLE or INDEX after CREATE, got %s", p.tok)
 	}
 	if err := p.next(); err != nil {
 		return nil, err
@@ -389,6 +685,17 @@ func (p *Parser) parseDrop() (Statement, error) {
 	if err := p.next(); err != nil {
 		return nil, err
 	}
+	if found, err := p.acceptKeyword("INDEX"); err != nil {
+		return nil, err
+	} else if found {
+		stmt := &DropIndex{}
+		var err error
+		if stmt.IfExists, err = p.parseIfExists(false); err != nil {
+			return nil, err
+		}
+		stmt.Name, err = p.parseName()
+		return stmt, err
+	}
 	if err := p.expectKeyword("TABLE"); err != nil {
 		return nil, err
 	}
@@ -485,7 +792,11 @@ func (p *Parser) parseInsert() (Statement, error) {
 	return stmt, nil
 }
 
-func (p *Parser) parseSelect() (Statement, error) {
+func (p *Parser) parseSelect() (*Select, error) {
+	if err := p.enter(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
 	if err := p.next(); err != nil { // SELECT
 		return nil, err
 	}
@@ -504,6 +815,10 @@ func (p *Parser) parseSelect() (Statement, error) {
 				return nil, err
 			}
 			stmt.Items = append(stmt.Items, SelectItem{Star: true})
+		} else if table, ok, err := p.parseTableStar(); err != nil {
+			return nil, err
+		} else if ok {
+			stmt.Items = append(stmt.Items, SelectItem{Star: true, Table: table})
 		} else {
 			expr, err := p.parseExpr()
 			if err != nil {
@@ -540,11 +855,12 @@ func (p *Parser) parseSelect() (Statement, error) {
 		if err := p.next(); err != nil {
 			return nil, err
 		}
-		table, err := p.parseName()
-		if err != nil {
+		if stmt.Table, stmt.Alias, err = p.parseTableRef(); err != nil {
 			return nil, err
 		}
-		stmt.Table = table
+		if stmt.Joins, err = p.parseJoins(); err != nil {
+			return nil, err
+		}
 	}
 
 	if p.isKeyword("WHERE") {
@@ -628,36 +944,142 @@ func (p *Parser) parseSelect() (Statement, error) {
 		if err := p.next(); err != nil {
 			return nil, err
 		}
-		n, err := p.parseInt()
+		n, param, err := p.parseCount()
 		if err != nil {
 			return nil, err
 		}
-		if p.isSymbol(",") {
+		if found, err := p.acceptSymbol(","); err != nil {
+			return nil, err
+		} else if found { // LIMIT offset, count
+			stmt.Offset, stmt.OffsetParam = n, param
+			if stmt.Limit, stmt.LimitParam, err = p.parseCount(); err != nil {
+				return nil, err
+			}
+			return stmt, nil
+		}
+		stmt.Limit, stmt.LimitParam = n, param
+	}
+	if found, err := p.acceptKeyword("OFFSET"); err != nil {
+		return nil, err
+	} else if found {
+		if stmt.Offset, stmt.OffsetParam, err = p.parseCount(); err != nil {
+			return nil, err
+		}
+	}
+	return stmt, nil
+}
+
+// parseCount parses the number of a LIMIT or OFFSET clause, or a parameter.
+func (p *Parser) parseCount() (*int, *Param, error) {
+	if p.tok.Kind == TokenParam {
+		param, err := p.parseParam()
+		return nil, param, err
+	}
+	n, err := p.parseInt()
+	return &n, nil, err
+}
+
+// parseTableStar parses table.* if that is what comes next.
+func (p *Parser) parseTableStar() (string, bool, error) {
+	if p.tok.Kind != TokenIdent {
+		return "", false, nil
+	}
+	dot, err := p.peekN(1)
+	if err != nil || dot.Kind != TokenSymbol || dot.Text != "." {
+		return "", false, err
+	}
+	star, err := p.peekN(2)
+	if err != nil || star.Kind != TokenSymbol || star.Text != "*" {
+		return "", false, err
+	}
+	table := p.tok.Text
+	for range 3 {
+		if err := p.next(); err != nil {
+			return "", false, err
+		}
+	}
+	return table, true, nil
+}
+
+// parseTableRef parses a table name with an optional alias.
+func (p *Parser) parseTableRef() (name, alias string, err error) {
+	if name, err = p.parseName(); err != nil {
+		return "", "", err
+	}
+	if found, err := p.acceptKeyword("AS"); err != nil {
+		return "", "", err
+	} else if found {
+		alias, err = p.parseName()
+		return name, alias, err
+	}
+	if p.tok.Kind == TokenIdent && !p.atJoin() {
+		alias = p.tok.Text
+		err = p.next()
+	}
+	return name, alias, err
+}
+
+func (p *Parser) atJoin() bool {
+	for _, word := range []string{"JOIN", "INNER", "LEFT", "CROSS", "RIGHT", "FULL", "NATURAL"} {
+		if p.isWord(word) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Parser) parseJoins() ([]Join, error) {
+	var joins []Join
+	for {
+		if found, err := p.acceptSymbol(","); err != nil {
+			return nil, err
+		} else if found {
+			var join Join
+			if join.Table, join.Alias, err = p.parseTableRef(); err != nil {
+				return nil, err
+			}
+			joins = append(joins, join)
+			continue
+		}
+		if !p.atJoin() {
+			return joins, nil
+		}
+		var join Join
+		cross := false
+		switch {
+		case p.isWord("LEFT"):
+			join.Left = true
 			if err := p.next(); err != nil {
 				return nil, err
 			}
-			m, err := p.parseInt()
-			if err != nil {
+			if _, err := p.acceptWord("OUTER"); err != nil {
 				return nil, err
 			}
-			stmt.Offset = &n
-			stmt.Limit = &m
-		} else {
-			stmt.Limit = &n
-			if p.isKeyword("OFFSET") {
-				if err := p.next(); err != nil {
-					return nil, err
-				}
-				m, err := p.parseInt()
-				if err != nil {
-					return nil, err
-				}
-				stmt.Offset = &m
+		case p.isWord("CROSS"), p.isWord("INNER"):
+			cross = p.isWord("CROSS")
+			if err := p.next(); err != nil {
+				return nil, err
+			}
+		case !p.isWord("JOIN"):
+			return nil, p.errorf("%s JOIN is not supported, use JOIN or LEFT JOIN", strings.ToUpper(p.tok.Text))
+		}
+		if err := p.expectWord("JOIN"); err != nil {
+			return nil, err
+		}
+		var err error
+		if join.Table, join.Alias, err = p.parseTableRef(); err != nil {
+			return nil, err
+		}
+		if !cross {
+			if err := p.expectKeyword("ON"); err != nil {
+				return nil, err
+			}
+			if join.On, err = p.parseExpr(); err != nil {
+				return nil, err
 			}
 		}
+		joins = append(joins, join)
 	}
-
-	return stmt, nil
 }
 
 func (p *Parser) parseUpdate() (Statement, error) {
@@ -745,14 +1167,80 @@ func (p *Parser) parseInt() (int, error) {
 
 // Expression parsing.
 
-func (p *Parser) parseExpr() (Expr, error) { return p.parseOr() }
+func (p *Parser) parseExpr() (Expr, error) {
+	if err := p.enter(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
+	return p.parseOr()
+}
+
+// parseParam parses ? or $1.
+func (p *Parser) parseParam() (*Param, error) {
+	numbered := p.tok.Text != "?"
+	if p.params > 0 && numbered != p.numbered {
+		return nil, p.errorf("parameters must be all ? or all numbered")
+	}
+	p.numbered = numbered
+	index := p.params
+	if numbered {
+		n, err := strconv.Atoi(p.tok.Text[1:])
+		if err != nil || n < 1 {
+			return nil, p.errorf("invalid parameter %q", p.tok.Text)
+		}
+		index = n - 1
+	}
+	if index >= maxParams {
+		return nil, p.errorf("too many parameters")
+	}
+	p.params = max(p.params, index+1)
+	return &Param{Index: index}, p.next()
+}
+
+// parseSubselect parses the rest of a subquery after the opening parenthesis.
+func (p *Parser) parseSubselect() (*Select, error) {
+	sel, err := p.parseSelect()
+	if err != nil {
+		return nil, err
+	}
+	return sel, p.expectSymbol(")")
+}
+
+// atSubquery reports whether the parser is at ( SELECT.
+func (p *Parser) atSubquery() (bool, error) {
+	if !p.isSymbol("(") {
+		return false, nil
+	}
+	tok, err := p.peekN(1)
+	return tok.Kind == TokenKeyword && tok.Text == "SELECT", err
+}
+
+// parseIn parses what follows IN.
+func (p *Parser) parseIn(operand Expr, not bool) (Expr, error) {
+	sub, err := p.atSubquery()
+	if err != nil {
+		return nil, err
+	}
+	if sub {
+		if err := p.next(); err != nil {
+			return nil, err
+		}
+		sel, err := p.parseSubselect()
+		return &In{Operand: operand, Select: sel, Not: not}, err
+	}
+	list, err := p.parseExprList()
+	return &In{Operand: operand, List: list, Not: not}, err
+}
 
 func (p *Parser) parseOr() (Expr, error) {
 	left, err := p.parseAnd()
 	if err != nil {
 		return nil, err
 	}
-	for p.isKeyword("OR") {
+	for n := 0; p.isKeyword("OR"); n++ {
+		if n == maxChain {
+			return nil, p.errorf("expression is too long")
+		}
 		if err := p.next(); err != nil {
 			return nil, err
 		}
@@ -770,7 +1258,10 @@ func (p *Parser) parseAnd() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	for p.isKeyword("AND") {
+	for n := 0; p.isKeyword("AND"); n++ {
+		if n == maxChain {
+			return nil, p.errorf("expression is too long")
+		}
 		if err := p.next(); err != nil {
 			return nil, err
 		}
@@ -785,6 +1276,10 @@ func (p *Parser) parseAnd() (Expr, error) {
 
 func (p *Parser) parseNot() (Expr, error) {
 	if p.isKeyword("NOT") {
+		if err := p.enter(); err != nil {
+			return nil, err
+		}
+		defer p.leave()
 		if err := p.next(); err != nil {
 			return nil, err
 		}
@@ -803,7 +1298,10 @@ func (p *Parser) parseComparison() (Expr, error) {
 		return nil, err
 	}
 
-	for {
+	for n := 0; ; n++ {
+		if n == maxChain {
+			return nil, p.errorf("expression is too long")
+		}
 		switch {
 		case p.isSymbol("="), p.isSymbol("!="), p.isSymbol("<>"), p.isSymbol("<"),
 			p.isSymbol("<="), p.isSymbol(">"), p.isSymbol(">="):
@@ -838,11 +1336,9 @@ func (p *Parser) parseComparison() (Expr, error) {
 			if err := p.next(); err != nil {
 				return nil, err
 			}
-			list, err := p.parseExprList()
-			if err != nil {
+			if left, err = p.parseIn(left, false); err != nil {
 				return nil, err
 			}
-			left = &In{Operand: left, List: list}
 		case p.isKeyword("BETWEEN"):
 			if err := p.next(); err != nil {
 				return nil, err
@@ -884,11 +1380,9 @@ func (p *Parser) parseComparison() (Expr, error) {
 				if err := p.next(); err != nil { // IN
 					return nil, err
 				}
-				list, err := p.parseExprList()
-				if err != nil {
+				if left, err = p.parseIn(left, true); err != nil {
 					return nil, err
 				}
-				left = &In{Operand: left, List: list, Not: true}
 			case "BETWEEN":
 				if err := p.next(); err != nil {
 					return nil, err
@@ -961,7 +1455,10 @@ func (p *Parser) parseAdditive() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	for p.isSymbol("+") || p.isSymbol("-") {
+	for n := 0; p.isSymbol("+") || p.isSymbol("-"); n++ {
+		if n == maxChain {
+			return nil, p.errorf("expression is too long")
+		}
 		op := p.tok.Text
 		if err := p.next(); err != nil {
 			return nil, err
@@ -980,7 +1477,10 @@ func (p *Parser) parseMultiplicative() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	for p.isSymbol("*") || p.isSymbol("/") || p.isSymbol("%") {
+	for n := 0; p.isSymbol("*") || p.isSymbol("/") || p.isSymbol("%"); n++ {
+		if n == maxChain {
+			return nil, p.errorf("expression is too long")
+		}
 		op := p.tok.Text
 		if err := p.next(); err != nil {
 			return nil, err
@@ -999,7 +1499,10 @@ func (p *Parser) parseConcat() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	for p.isSymbol("||") {
+	for n := 0; p.isSymbol("||"); n++ {
+		if n == maxChain {
+			return nil, p.errorf("expression is too long")
+		}
 		if err := p.next(); err != nil {
 			return nil, err
 		}
@@ -1014,9 +1517,18 @@ func (p *Parser) parseConcat() (Expr, error) {
 
 func (p *Parser) parseUnary() (Expr, error) {
 	if p.isSymbol("+") || p.isSymbol("-") {
+		if err := p.enter(); err != nil {
+			return nil, err
+		}
+		defer p.leave()
 		op := p.tok.Text
 		if err := p.next(); err != nil {
 			return nil, err
+		}
+		// The smallest integer has no positive counterpart, so its literal only
+		// exists together with the minus.
+		if op == "-" && p.tok.Kind == TokenInt && strings.TrimLeft(p.tok.Text, "0") == "9223372036854775808" {
+			return &Literal{Value: IntValue(math.MinInt64)}, p.next()
 		}
 		operand, err := p.parseUnary()
 		if err != nil {
@@ -1029,6 +1541,8 @@ func (p *Parser) parseUnary() (Expr, error) {
 
 func (p *Parser) parsePrimary() (Expr, error) {
 	switch p.tok.Kind {
+	case TokenParam:
+		return p.parseParam()
 	case TokenInt:
 		n, err := strconv.ParseInt(p.tok.Text, 10, 64)
 		if err != nil {
@@ -1055,6 +1569,20 @@ func (p *Parser) parsePrimary() (Expr, error) {
 		return &Literal{Value: value}, nil
 	case TokenKeyword:
 		switch p.tok.Text {
+		case "EXISTS":
+			if err := p.next(); err != nil {
+				return nil, err
+			}
+			if sub, err := p.atSubquery(); err != nil {
+				return nil, err
+			} else if !sub {
+				return nil, p.errorf("expected a subquery after EXISTS")
+			}
+			if err := p.next(); err != nil {
+				return nil, err
+			}
+			sel, err := p.parseSubselect()
+			return &Subquery{Select: sel, Exists: true}, err
 		case "NULL":
 			if err := p.next(); err != nil {
 				return nil, err
@@ -1094,6 +1622,10 @@ func (p *Parser) parsePrimary() (Expr, error) {
 		if p.isSymbol("(") {
 			if err := p.next(); err != nil {
 				return nil, err
+			}
+			if p.isKeyword("SELECT") {
+				sel, err := p.parseSubselect()
+				return &Subquery{Select: sel}, err
 			}
 			expr, err := p.parseExpr()
 			if err != nil {

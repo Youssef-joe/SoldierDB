@@ -1,6 +1,9 @@
 package sql
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // Statement is a parsed SQL statement.
 type Statement interface {
@@ -63,17 +66,33 @@ type OrderItem struct {
 	Desc bool
 }
 
+// Join is one table joined to those before it.
+type Join struct {
+	Table string
+	Alias string
+	// Left is set for LEFT JOIN, which keeps rows without a match.
+	Left bool
+	// On is nil for a cross join.
+	On Expr
+}
+
 // Select is SELECT.
 type Select struct {
 	Distinct bool
 	Items    []SelectItem
 	Table    string
+	Alias    string
+	Joins    []Join
 	Where    Expr
 	GroupBy  []Expr
 	Having   Expr
 	OrderBy  []OrderItem
 	Limit    *int
 	Offset   *int
+	// LimitParam and OffsetParam are used instead when the number is a
+	// parameter.
+	LimitParam  *Param
+	OffsetParam *Param
 }
 
 func (*Select) statement() {}
@@ -101,8 +120,83 @@ type Delete struct {
 
 func (*Delete) statement() {}
 
+// CreateIndex is CREATE INDEX.
+type CreateIndex struct {
+	Name        string
+	Table       string
+	Columns     []string
+	Unique      bool
+	IfNotExists bool
+	// Using is "btree" or "hnsw".
+	Using string
+	// Metric is the distance of an HNSW index: "euclidean", "cosine" or
+	// "inner_product".
+	Metric string
+	// Options holds the numbers in the WITH clause.
+	Options map[string]int
+}
+
+func (*CreateIndex) statement() {}
+
+// DropIndex is DROP INDEX.
+type DropIndex struct {
+	Name     string
+	IfExists bool
+}
+
+func (*DropIndex) statement() {}
+
+// AddColumn is ALTER TABLE ... ADD COLUMN.
+type AddColumn struct {
+	Table  string
+	Column ColumnDef
+}
+
+func (*AddColumn) statement() {}
+
+// Explain is EXPLAIN.
+type Explain struct {
+	Statement Statement
+}
+
+func (*Explain) statement() {}
+
+// Vacuum is VACUUM.
+type Vacuum struct{}
+
+func (*Vacuum) statement() {}
+
+// Pragma is PRAGMA name [= value].
+type Pragma struct {
+	Name  string
+	Value *int
+}
+
+func (*Pragma) statement() {}
+
+// ShowIndexes is SHOW INDEXES [FROM table].
+type ShowIndexes struct {
+	Table string
+}
+
+func (*ShowIndexes) statement() {}
+
+// BeginMode is the kind of transaction that BEGIN starts.
+type BeginMode int
+
+const (
+	// BeginDefault leaves the choice to the session.
+	BeginDefault BeginMode = iota
+	// BeginExclusive keeps other writers waiting until the transaction ends.
+	BeginExclusive
+	// BeginConcurrent lets others write, and checks for conflicts at COMMIT.
+	BeginConcurrent
+)
+
 // Begin is BEGIN.
-type Begin struct{}
+type Begin struct {
+	Mode BeginMode
+}
 
 func (*Begin) statement() {}
 
@@ -143,6 +237,22 @@ type ColumnRef struct {
 
 func (*ColumnRef) expression() {}
 
+// Param is a statement parameter. Index counts from 0.
+type Param struct {
+	Index int
+}
+
+func (*Param) expression() {}
+
+// Subquery is a SELECT inside an expression: a single value, or a test for the
+// existence of rows if Exists is set.
+type Subquery struct {
+	Select *Select
+	Exists bool
+}
+
+func (*Subquery) expression() {}
+
 // Binary is a binary operation.
 type Binary struct {
 	Op    string
@@ -177,10 +287,11 @@ type IsNull struct {
 
 func (*IsNull) expression() {}
 
-// In is [NOT] IN.
+// In is [NOT] IN, with either a list or a subquery.
 type In struct {
 	Operand Expr
 	List    []Expr
+	Select  *Select
 	Not     bool
 }
 
@@ -215,6 +326,28 @@ func FormatExpr(e Expr) string {
 			return x.Table + "." + x.Name
 		}
 		return x.Name
+	case *Param:
+		return fmt.Sprintf("$%d", x.Index+1)
+	case *Subquery:
+		if x.Exists {
+			return "EXISTS (SELECT ...)"
+		}
+		return "(SELECT ...)"
+	case *boundColumn:
+		return x.name
+	case *boundParam:
+		return FormatExpr(&x.Literal)
+	case *boundSubquery:
+		switch x.kind {
+		case existsSubquery:
+			return "EXISTS (SELECT ...)"
+		case inSubquery:
+			if x.not {
+				return FormatExpr(x.operand) + " NOT IN (SELECT ...)"
+			}
+			return FormatExpr(x.operand) + " IN (SELECT ...)"
+		}
+		return "(SELECT ...)"
 	case *Binary:
 		return FormatExpr(x.Left) + " " + x.Op + " " + FormatExpr(x.Right)
 	case *Unary:
@@ -237,6 +370,12 @@ func FormatExpr(e Expr) string {
 		}
 		return FormatExpr(x.Operand) + " IS NULL"
 	case *In:
+		if x.Select != nil {
+			if x.Not {
+				return FormatExpr(x.Operand) + " NOT IN (SELECT ...)"
+			}
+			return FormatExpr(x.Operand) + " IN (SELECT ...)"
+		}
 		items := make([]string, len(x.List))
 		for i, item := range x.List {
 			items[i] = FormatExpr(item)

@@ -62,7 +62,7 @@ func TestSelectPropagatesRowDecodeError(t *testing.T) {
 		t.Fatalf("SELECT error = %v, want unknown row tag", err)
 	}
 
-	res, err = e.Exec("SELECT name FROM items WHERE id = 2")
+	res, err = e.Exec("SELECT name FROM items WHERE name = 'also'")
 	if err == nil {
 		t.Fatalf("filtered SELECT succeeded after corrupting a stored row (rows=%d)", len(res.Rows))
 	}

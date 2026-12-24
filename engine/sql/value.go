@@ -147,7 +147,7 @@ func (v Value) Key() string {
 	case IntegerType:
 		return "i:" + strconv.FormatInt(v.Int, 10)
 	case RealType:
-		return "r:" + strconv.FormatUint(math.Float64bits(v.Real), 16)
+		return "r:" + strconv.FormatUint(realBits(v.Real), 16) // equal values, equal keys
 	case TextType:
 		return "s:" + v.Str
 	case BooleanType:
@@ -188,15 +188,7 @@ func CompareValues(a, b Value) (int, error) {
 				return 0, nil
 			}
 		}
-		af, bf := a.asFloat(), b.asFloat()
-		switch {
-		case af < bf:
-			return -1, nil
-		case af > bf:
-			return 1, nil
-		default:
-			return 0, nil
-		}
+		return compareReals(a.asFloat(), b.asFloat()), nil
 	}
 	if a.Type != b.Type {
 		return 0, fmt.Errorf("sql: cannot compare %s with %s", a.Type, b.Type)
@@ -215,6 +207,25 @@ func CompareValues(a, b Value) (int, error) {
 		}
 	default:
 		return 0, fmt.Errorf("sql: cannot compare %s values", a.Type)
+	}
+}
+
+// compareReals orders NaN after all other numbers and equal to itself. With the
+// usual rule that NaN is not comparable, sorting and indexes would not work.
+func compareReals(a, b float64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	case a == b:
+		return 0
+	case math.IsNaN(a) && math.IsNaN(b):
+		return 0
+	case math.IsNaN(a):
+		return 1
+	default:
+		return -1
 	}
 }
 
@@ -276,6 +287,10 @@ func Coerce(v Value, typ DataType) (Value, error) {
 			if v.Real != math.Trunc(v.Real) {
 				return Value{}, fmt.Errorf("sql: cannot store %v in INTEGER column", v.Real)
 			}
+			// Both limits are exact as float64: -2^63 is an INTEGER, 2^63 is not.
+			if v.Real < math.MinInt64 || v.Real >= -math.MinInt64 {
+				return Value{}, fmt.Errorf("sql: %v is out of range for INTEGER", v.Real)
+			}
 			return IntValue(int64(v.Real)), nil
 		case BooleanType:
 			if v.Bool {
@@ -323,11 +338,29 @@ func Coerce(v Value, typ DataType) (Value, error) {
 			return Value{}, fmt.Errorf("sql: cannot store %q in BOOLEAN column", v.Str)
 		}
 	case VectorType:
-		if v.Type == VectorType {
-			return VectorValue(v.Vector), nil
+		if v.Type == TextType {
+			return parseVector(v.Str)
 		}
 	}
 	return Value{}, fmt.Errorf("sql: cannot store %s in %s column", v.Type, typ)
+}
+
+// parseVector reads the text form of a vector, "[1, 2.5, 3]".
+func parseVector(text string) (Value, error) {
+	inner := strings.TrimSpace(text)
+	if len(inner) < 2 || inner[0] != '[' || inner[len(inner)-1] != ']' {
+		return Value{}, fmt.Errorf("sql: cannot store %q in VECTOR column, expected [1, 2, ...]", text)
+	}
+	parts := strings.Split(inner[1:len(inner)-1], ",")
+	vector := make([]float32, len(parts))
+	for i, part := range parts {
+		f, err := strconv.ParseFloat(strings.TrimSpace(part), 32)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return Value{}, fmt.Errorf("sql: invalid vector component %q", strings.TrimSpace(part))
+		}
+		vector[i] = float32(f)
+	}
+	return Value{Type: VectorType, Vector: vector}, nil
 }
 
 // CoerceColumn converts a value and validates a VECTOR column dimension.

@@ -1,161 +1,75 @@
 package sql
 
 import (
-	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
-	"sort"
-	"strings"
+	"math"
+	"slices"
 
 	"github.com/Youssef-joe/SoldierDB/engine/db"
 )
 
-var (
-	// ErrConstraint is returned when a row violates a schema constraint.
-	ErrConstraint = errors.New("sql: constraint violation")
-	// ErrNoTransaction is returned by COMMIT/ROLLBACK without BEGIN.
-	ErrNoTransaction = errors.New("sql: no active transaction")
-	// ErrTxActive is returned by BEGIN while a transaction is active.
-	ErrTxActive = errors.New("sql: transaction already active")
-)
+// ErrConstraint is returned when a row violates a schema constraint.
+var ErrConstraint = errors.New("sql: constraint violation")
 
 // Result is the outcome of executing SQL.
 type Result struct {
-	Columns      []string
+	Columns []string
+	// Types are the column types, 0 where a column has no fixed type.
+	Types        []DataType
 	Rows         [][]Value
 	RowsAffected int
 	Message      string
+	// PagesRead is the number of database pages the statement looked at.
+	PagesRead int64
 }
 
-// Engine is a SQL database backed by the durable KV store.
-type Engine struct {
-	db *db.DB
-	tx *db.Tx
-}
-
-// Open opens or creates a SQL database file.
-func Open(path string) (*Engine, error) {
-	return OpenWithOptions(path, db.Options{})
-}
-
-// OpenWithOptions opens a SQL database with explicit options.
-func OpenWithOptions(path string, opts db.Options) (*Engine, error) {
-	d, err := db.OpenWithOptions(path, opts)
-	if err != nil {
-		return nil, err
-	}
-	return &Engine{db: d}, nil
-}
-
-// Close rolls back any active transaction and closes the database.
-func (e *Engine) Close() error {
-	if e.tx != nil {
-		e.tx.Rollback()
-		e.tx = nil
-	}
-	return e.db.Close()
-}
-
-// DB returns the underlying key-value database.
-func (e *Engine) DB() *db.DB { return e.db }
-
-// InTransaction reports whether an explicit transaction is active.
-func (e *Engine) InTransaction() bool { return e.tx != nil }
-
-// Exec parses and executes one or more semicolon-separated statements.
-func (e *Engine) Exec(input string) (*Result, error) {
-	stmts, err := Parse(input)
-	if err != nil {
-		return nil, err
-	}
-	if len(stmts) == 0 {
-		return &Result{}, nil
-	}
-	var last *Result
-	for _, stmt := range stmts {
-		res, err := e.execute(stmt)
-		if err != nil {
-			return nil, err
-		}
-		last = res
-	}
-	return last, nil
-}
-
-func (e *Engine) execute(stmt Statement) (*Result, error) {
-	switch stmt.(type) {
-	case *Begin:
-		if e.tx != nil {
-			return nil, ErrTxActive
-		}
-		tx, err := e.db.Begin(true)
-		if err != nil {
-			return nil, err
-		}
-		e.tx = tx
-		return &Result{Message: "BEGIN"}, nil
-
-	case *Commit:
-		if e.tx == nil {
-			return nil, ErrNoTransaction
-		}
-		tx := e.tx
-		e.tx = nil
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-		return &Result{Message: "COMMIT"}, nil
-
-	case *Rollback:
-		if e.tx == nil {
-			return nil, ErrNoTransaction
-		}
-		e.tx.Rollback()
-		e.tx = nil
-		return &Result{Message: "ROLLBACK"}, nil
-	}
-
-	if e.tx != nil {
-		return execStatement(e.tx, stmt)
-	}
-
-	var res *Result
-	err := e.db.Update(func(tx *db.Tx) error {
-		var err error
-		res, err = execStatement(tx, stmt)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return res, nil
-}
-
-func execStatement(tx *db.Tx, stmt Statement) (*Result, error) {
+// execStatement runs a statement that works inside a transaction.
+func (b *binder) execStatement(stmt Statement) (*Result, error) {
 	switch s := stmt.(type) {
 	case *CreateTable:
-		return execCreateTable(tx, s)
+		return b.execCreateTable(s)
 	case *DropTable:
-		return execDropTable(tx, s)
+		return execDropTable(b.tx, s)
+	case *AddColumn:
+		return b.execAddColumn(s)
+	case *CreateIndex:
+		return execCreateIndex(b.tx, s)
+	case *DropIndex:
+		return execDropIndex(b.tx, s)
 	case *Insert:
-		return execInsert(tx, s)
+		return b.execInsert(s)
 	case *Select:
-		return execSelect(tx, s)
+		return b.execSelect(s)
 	case *Update:
-		return execUpdate(tx, s)
+		return b.execUpdate(s)
 	case *Delete:
-		return execDelete(tx, s)
+		return b.execDelete(s)
+	case *Explain:
+		return b.execExplain(s)
 	case *ShowTables:
-		return execShowTables(tx)
+		return execShowTables(b.tx)
+	case *ShowIndexes:
+		return execShowIndexes(b.tx, s)
 	case *Describe:
-		return execDescribe(tx, s)
+		return execDescribe(b.tx, s)
 	default:
 		return nil, fmt.Errorf("sql: unsupported statement %T", stmt)
 	}
 }
 
-func execCreateTable(tx *db.Tx, stmt *CreateTable) (*Result, error) {
-	if _, err := LoadTable(tx, stmt.Name); err == nil {
+// changesData reports whether a statement needs a writable transaction.
+func changesData(stmt Statement) bool {
+	switch stmt.(type) {
+	case *Select, *Explain, *ShowTables, *ShowIndexes, *Describe:
+		return false
+	}
+	return true
+}
+
+func (b *binder) execCreateTable(stmt *CreateTable) (*Result, error) {
+	if _, err := LoadTable(b.tx, stmt.Name); err == nil {
 		if stmt.IfNotExists {
 			return &Result{Message: fmt.Sprintf("table %s already exists", stmt.Name)}, nil
 		}
@@ -163,12 +77,14 @@ func execCreateTable(tx *db.Tx, stmt *CreateTable) (*Result, error) {
 	} else if !errors.Is(err, ErrTableNotFound) {
 		return nil, err
 	}
-
-	table, err := buildTable(stmt)
+	table, err := b.buildTable(stmt)
 	if err != nil {
 		return nil, err
 	}
-	if err := SaveTable(tx, table); err != nil {
+	if err := addUniqueIndexes(b.tx, table); err != nil {
+		return nil, err
+	}
+	if err := SaveTable(b.tx, table); err != nil {
 		return nil, err
 	}
 	return &Result{Message: fmt.Sprintf("table %s created", table.Name)}, nil
@@ -176,11 +92,8 @@ func execCreateTable(tx *db.Tx, stmt *CreateTable) (*Result, error) {
 
 func execDropTable(tx *db.Tx, stmt *DropTable) (*Result, error) {
 	table, err := LoadTable(tx, stmt.Name)
-	if errors.Is(err, ErrTableNotFound) {
-		if stmt.IfExists {
-			return &Result{Message: fmt.Sprintf("table %s does not exist", stmt.Name)}, nil
-		}
-		return nil, err
+	if errors.Is(err, ErrTableNotFound) && stmt.IfExists {
+		return &Result{Message: fmt.Sprintf("table %s does not exist", stmt.Name)}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -191,605 +104,423 @@ func execDropTable(tx *db.Tx, stmt *DropTable) (*Result, error) {
 	return &Result{Message: fmt.Sprintf("table %s dropped", table.Name)}, nil
 }
 
-func execInsert(tx *db.Tx, stmt *Insert) (res *Result, err error) {
-	table, err := LoadTable(tx, stmt.Table)
+// execAddColumn changes only the schema. The rows stay as they are and get the
+// default value when they are read, so the cost does not depend on their number.
+func (b *binder) execAddColumn(stmt *AddColumn) (*Result, error) {
+	table, err := LoadTable(b.tx, stmt.Table)
 	if err != nil {
 		return nil, err
 	}
-
-	var target []int
-	if len(stmt.Columns) == 0 {
-		target = table.VisibleColumns()
-	} else {
-		seen := make(map[int]bool)
-		for _, name := range stmt.Columns {
-			idx, ok := table.ColumnIndex(name)
-			if !ok {
-				return nil, fmt.Errorf("%w: %s", ErrColumnNotFound, name)
-			}
-			if seen[idx] {
-				return nil, fmt.Errorf("sql: column %q specified more than once", name)
-			}
-			seen[idx] = true
-			target = append(target, idx)
+	name := stmt.Column.Name
+	if _, exists := table.ColumnIndex(name); exists {
+		return nil, fmt.Errorf("sql: table %s already has a column %q", table.Name, name)
+	}
+	if stmt.Column.PrimaryKey || stmt.Column.Unique {
+		return nil, fmt.Errorf("sql: ADD COLUMN cannot add a PRIMARY KEY or UNIQUE column; add the column and create a unique index")
+	}
+	col, err := b.buildColumn(stmt.Column)
+	if err != nil {
+		return nil, err
+	}
+	if col.NotNull && col.Default == nil {
+		prefix := tableRowPrefix(table.Name)
+		empty := true
+		if err := b.tx.Scan(prefix, prefixEnd(prefix), func(_, _ []byte) bool { empty = false; return false }); err != nil {
+			return nil, err
+		}
+		if !empty {
+			return nil, fmt.Errorf("%w: column %s is NOT NULL and needs a DEFAULT for the existing rows", ErrConstraint, name)
 		}
 	}
+	col.Added = true
+	table.Columns = append(table.Columns, col)
+	if err := SaveTable(b.tx, table); err != nil {
+		return nil, err
+	}
+	return &Result{Message: fmt.Sprintf("column %s added to %s", name, table.Name)}, nil
+}
 
-	dirtySchema := false
-	// Persist NextRowID even if a later row fails. In an explicit transaction
-	// the earlier rows remain buffered, so the counter must not be reused.
-	defer func() {
-		if dirtySchema {
-			if serr := SaveTable(tx, table); serr != nil && err == nil {
-				res = nil
-				err = serr
-			}
+func (b *binder) execSelect(stmt *Select) (*Result, error) {
+	plan, _, err := b.planSelect(stmt, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := plan.root.open(&evalContext{}); err != nil {
+		return nil, err
+	}
+	res := &Result{Columns: plan.columns, Types: plan.types}
+	for {
+		row, err := plan.root.next()
+		if err != nil {
+			return nil, err
 		}
-	}()
-	affected := 0
-	for _, exprs := range stmt.Rows {
-		if len(exprs) != len(target) {
-			return nil, fmt.Errorf("sql: INSERT has %d values for %d columns", len(exprs), len(target))
+		if row == nil {
+			return res, nil
 		}
-		row := make([]Value, len(table.Columns))
-		specified := make([]bool, len(table.Columns))
-		for i, expr := range exprs {
-			idx := target[i]
-			value, err := evalExpr(expr, &evalContext{})
-			if err != nil {
+		res.Rows = append(res.Rows, row[:plan.width():plan.width()])
+	}
+}
+
+func (b *binder) execExplain(stmt *Explain) (*Result, error) {
+	x := &explainer{}
+	switch s := stmt.Statement.(type) {
+	case *Select:
+		plan, _, err := b.planSelect(s, nil)
+		if err != nil {
+			return nil, err
+		}
+		plan.root.explain(x)
+	case *Update:
+		change, err := b.planUpdate(s)
+		if err != nil {
+			return nil, err
+		}
+		x.line("UPDATE %s", change.table.Name)
+		x.child(change.rows, change.values...)
+	case *Delete:
+		table, rows, err := b.planRows(s.Table, s.Where)
+		if err != nil {
+			return nil, err
+		}
+		x.line("DELETE FROM %s", table.Name)
+		x.child(rows)
+	default:
+		return nil, fmt.Errorf("sql: EXPLAIN supports SELECT, UPDATE and DELETE")
+	}
+	res := &Result{Columns: []string{"plan"}, Types: []DataType{TextType}}
+	for _, line := range x.lines {
+		res.Rows = append(res.Rows, []Value{TextValue(line)})
+	}
+	return res, nil
+}
+
+// insertion is an INSERT with bound values.
+type insertion struct {
+	table  *Table
+	target []int
+	rows   [][]Expr
+}
+
+func (b *binder) planInsert(stmt *Insert) (*insertion, error) {
+	table, err := LoadTable(b.tx, stmt.Table)
+	if err != nil {
+		return nil, err
+	}
+	ins := &insertion{table: table}
+	if len(stmt.Columns) == 0 {
+		ins.target = table.VisibleColumns()
+	}
+	for _, name := range stmt.Columns {
+		idx, ok := table.ColumnIndex(name)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s", ErrColumnNotFound, name)
+		}
+		if slices.Contains(ins.target, idx) {
+			return nil, fmt.Errorf("sql: column %q specified more than once", name)
+		}
+		ins.target = append(ins.target, idx)
+	}
+	for _, values := range stmt.Rows {
+		if len(values) != len(ins.target) {
+			return nil, fmt.Errorf("sql: INSERT has %d values for %d columns", len(values), len(ins.target))
+		}
+		bound, err := b.bindAll(values, nil)
+		if err != nil {
+			return nil, err
+		}
+		for i, e := range bound {
+			if err := b.typeParam(e, table.Columns[ins.target[i]]); err != nil {
 				return nil, err
 			}
-			value, err = CoerceColumn(value, table.Columns[idx])
-			if err != nil {
-				return nil, fmt.Errorf("sql: column %s: %w", table.Columns[idx].Name, err)
-			}
-			row[idx] = value
-			specified[idx] = true
 		}
+		ins.rows = append(ins.rows, bound)
+	}
+	return ins, nil
+}
 
+func (b *binder) execInsert(stmt *Insert) (*Result, error) {
+	ins, err := b.planInsert(stmt)
+	if err != nil {
+		return nil, err
+	}
+	table := ins.table
+	ids := &rowIDs{tx: b.tx, table: table}
+	w := newTableWriter(b.tx, table)
+	for _, exprs := range ins.rows {
+		row := make([]Value, len(table.Columns))
 		for i, col := range table.Columns {
-			if specified[i] {
-				continue
-			}
+			row[i] = Value{Type: col.Type, Null: true}
 			if col.Default != nil {
 				row[i] = *col.Default
-			} else {
-				row[i] = Value{Type: col.Type, Null: true}
 			}
 		}
-
-		pkCol := table.Columns[table.PK]
-
-		// Check NOT NULL before allocating an auto rowid so a failed row does
-		// not consume an id.
-		for i, col := range table.Columns {
-			if i == table.PK && pkCol.Hidden && !specified[i] {
-				continue
-			}
-			if col.NotNull && row[i].Null {
-				return nil, fmt.Errorf("%w: column %s cannot be NULL", ErrConstraint, col.Name)
-			}
-		}
-
-		if pkCol.Hidden && !specified[table.PK] {
-			row[table.PK] = IntValue(table.NextRowID)
-			table.NextRowID++
-			dirtySchema = true
-		} else if pkCol.Hidden && row[table.PK].Type == IntegerType && !row[table.PK].Null {
-			if row[table.PK].Int >= table.NextRowID {
-				table.NextRowID = row[table.PK].Int + 1
-				dirtySchema = true
-			}
-		}
-
-		if row[table.PK].Null {
-			return nil, fmt.Errorf("%w: primary key %s cannot be NULL", ErrConstraint, pkCol.Name)
-		}
-
-		if err := checkUnique(tx, table, row, nil); err != nil {
-			return nil, err
-		}
-
-		pk, err := encodePK(row[table.PK])
-		if err != nil {
-			return nil, err
-		}
-		key := rowKey(table.Name, pk)
-		if _, err := tx.Get(key); err == nil {
-			return nil, fmt.Errorf("%w: duplicate primary key in %s", ErrConstraint, table.Name)
-		} else if !errors.Is(err, db.ErrNotFound) {
-			return nil, err
-		}
-
-		value, err := encodeRow(row)
-		if err != nil {
-			return nil, err
-		}
-		if err := tx.Set(key, value); err != nil {
-			return nil, err
-		}
-		affected++
-	}
-
-	return &Result{RowsAffected: affected, Message: fmt.Sprintf("%d row(s) inserted", affected)}, nil
-}
-
-func execSelect(tx *db.Tx, stmt *Select) (*Result, error) {
-	if stmt.Table == "" {
-		return execSelectNoFrom(stmt)
-	}
-
-	table, err := LoadTable(tx, stmt.Table)
-	if err != nil {
-		return nil, err
-	}
-
-	columns, exprs, err := expandSelectItems(table, stmt.Items)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, item := range stmt.Items {
-		if item.Star {
-			continue
-		}
-		if err := validateExpr(item.Expr, table); err != nil {
-			return nil, err
-		}
-	}
-	if stmt.Where != nil {
-		if err := validateExpr(stmt.Where, table); err != nil {
-			return nil, err
-		}
-	}
-	for _, expr := range stmt.GroupBy {
-		if err := validateExpr(expr, table); err != nil {
-			return nil, err
-		}
-	}
-	if stmt.Having != nil {
-		if err := validateExpr(stmt.Having, table); err != nil {
-			return nil, err
-		}
-	}
-	for _, item := range stmt.OrderBy {
-		if n, ok := parseOrdinal(item.Expr); ok {
-			if n < 1 || n > len(columns) {
-				return nil, fmt.Errorf("sql: ORDER BY position %d is out of range", n)
-			}
-			continue
-		}
-		if ref, ok := item.Expr.(*ColumnRef); ok && ref.Table == "" {
-			if _, ok := aliasIndex(ref, columns); ok {
-				continue
-			}
-		}
-		if err := validateExpr(item.Expr, table); err != nil {
-			return nil, err
-		}
-	}
-
-	rows, err := scanTable(tx, table)
-	if err != nil {
-		return nil, err
-	}
-
-	if stmt.Where != nil {
-		filtered := rows[:0]
-		for _, row := range rows {
-			keep, err := evalPredicate(stmt.Where, &evalContext{table: table, row: row})
-			if err != nil {
+		given := make([]bool, len(table.Columns))
+		for i, expr := range exprs {
+			idx := ins.target[i]
+			if row[idx], err = columnValue(expr, &evalContext{}, table.Columns[idx]); err != nil {
 				return nil, err
 			}
-			if keep {
-				filtered = append(filtered, row)
+			given[idx] = true
+		}
+		if table.Columns[table.PK].Hidden {
+			if err := ids.assign(row, given[table.PK]); err != nil {
+				return nil, err
 			}
 		}
-		rows = filtered
-	}
-
-	grouped := len(stmt.GroupBy) > 0 || stmt.Having != nil
-	for _, expr := range exprs {
-		if containsAggregate(expr) {
-			grouped = true
-		}
-	}
-	for _, item := range stmt.OrderBy {
-		if containsAggregate(item.Expr) {
-			grouped = true
-		}
-	}
-
-	type outRow struct {
-		values []Value
-		order  []Value
-	}
-	var out []outRow
-
-	if grouped {
-		groups, err := groupRows(table, rows, stmt.GroupBy)
-		if err != nil {
+		if err := checkNotNull(table, row); err != nil {
 			return nil, err
 		}
-		for _, group := range groups {
-			ctx := &evalContext{table: table, rows: group, group: true}
-			if len(group) > 0 {
-				ctx.row = group[0]
-			}
-			if stmt.Having != nil {
-				keep, err := evalPredicate(stmt.Having, ctx)
-				if err != nil {
-					return nil, err
-				}
-				if !keep {
-					continue
-				}
-			}
-			values := make([]Value, len(exprs))
-			for i, expr := range exprs {
-				v, err := evalExpr(expr, ctx)
-				if err != nil {
-					return nil, err
-				}
-				values[i] = v
-			}
-			order := make([]Value, len(stmt.OrderBy))
-			for i, item := range stmt.OrderBy {
-				v, err := orderValue(item, ctx, values, columns)
-				if err != nil {
-					return nil, err
-				}
-				order[i] = v
-			}
-			out = append(out, outRow{values: values, order: order})
-		}
-	} else {
-		for _, row := range rows {
-			ctx := &evalContext{table: table, row: row}
-			values := make([]Value, len(exprs))
-			for i, expr := range exprs {
-				v, err := evalExpr(expr, ctx)
-				if err != nil {
-					return nil, err
-				}
-				values[i] = v
-			}
-			order := make([]Value, len(stmt.OrderBy))
-			for i, item := range stmt.OrderBy {
-				v, err := orderValue(item, ctx, values, columns)
-				if err != nil {
-					return nil, err
-				}
-				order[i] = v
-			}
-			out = append(out, outRow{values: values, order: order})
+		if err := w.insert(row); err != nil {
+			return nil, err
 		}
 	}
-
-	if stmt.Distinct {
-		seen := make(map[string]bool)
-		deduped := out[:0]
-		for _, row := range out {
-			key := rowKeyForValues(row.values)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			deduped = append(deduped, row)
-		}
-		out = deduped
+	if err := w.finish(); err != nil {
+		return nil, err
 	}
-
-	if len(stmt.OrderBy) > 0 {
-		sort.SliceStable(out, func(i, j int) bool {
-			for k, item := range stmt.OrderBy {
-				cmp := CompareOrder(out[i].order[k], out[j].order[k])
-				if cmp == 0 {
-					continue
-				}
-				if item.Desc {
-					return cmp > 0
-				}
-				return cmp < 0
-			}
-			return false
-		})
+	if err := ids.save(); err != nil {
+		return nil, err
 	}
-
-	offset := 0
-	if stmt.Offset != nil {
-		offset = *stmt.Offset
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	if offset > len(out) {
-		offset = len(out)
-	}
-	out = out[offset:]
-	if stmt.Limit != nil {
-		limit := *stmt.Limit
-		if limit < 0 {
-			limit = 0
-		}
-		if limit < len(out) {
-			out = out[:limit]
-		}
-	}
-
-	resultRows := make([][]Value, len(out))
-	for i, row := range out {
-		resultRows[i] = row.values
-	}
-	return &Result{Columns: columns, Rows: resultRows}, nil
+	n := len(ins.rows)
+	return &Result{RowsAffected: n, Message: fmt.Sprintf("%d row(s) inserted", n)}, nil
 }
 
-func execSelectNoFrom(stmt *Select) (*Result, error) {
-	if stmt.Where != nil {
-		return nil, fmt.Errorf("sql: WHERE requires a FROM clause")
+// columnValue evaluates an expression and converts the result for a column.
+func columnValue(e Expr, ctx *evalContext, col Column) (Value, error) {
+	v, err := evalExpr(e, ctx)
+	if err != nil {
+		return Value{}, err
 	}
-	if len(stmt.GroupBy) > 0 || stmt.Having != nil {
-		return nil, fmt.Errorf("sql: GROUP BY and HAVING require a FROM clause")
+	if v, err = CoerceColumn(v, col); err != nil {
+		return Value{}, fmt.Errorf("sql: column %s: %w", col.Name, err)
 	}
+	return v, nil
+}
 
-	columns, exprs, err := expandSelectItems(nil, stmt.Items)
+func checkNotNull(table *Table, row []Value) error {
+	for i, col := range table.Columns {
+		if col.NotNull && row[i].Null {
+			return fmt.Errorf("%w: column %s cannot be NULL", ErrConstraint, col.Name)
+		}
+	}
+	return nil
+}
+
+// rowIDs gives out the keys of a table without a primary key.
+type rowIDs struct {
+	tx     *db.Tx
+	table  *Table
+	next   int64 // 0 after the last possible id is used
+	loaded bool
+	dirty  bool
+}
+
+func (r *rowIDs) load() error {
+	if r.loaded {
+		return nil
+	}
+	r.loaded = true
+	data, err := r.tx.Get(rowIDKey(r.table.Name))
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		r.next = max(r.table.NextRowID, 0)
+		return nil
+	case err != nil:
+		return err
+	case len(data) != 8:
+		return fmt.Errorf("sql: the rowid counter of table %s is damaged", r.table.Name)
+	}
+	r.next = int64(binary.LittleEndian.Uint64(data))
+	return nil
+}
+
+// assign sets the rowid of a row, or takes note of the one that was given.
+func (r *rowIDs) assign(row []Value, given bool) error {
+	if err := r.load(); err != nil {
+		return err
+	}
+	if !given {
+		if r.next <= 0 {
+			return fmt.Errorf("sql: table %s has no rowids left", r.table.Name)
+		}
+		row[r.table.PK] = IntValue(r.next)
+	}
+	id := row[r.table.PK]
+	if id.Null || r.next <= 0 || id.Int < r.next {
+		return nil
+	}
+	r.dirty = true
+	r.next = 0
+	if id.Int < math.MaxInt64 {
+		r.next = id.Int + 1
+	}
+	return nil
+}
+
+func (r *rowIDs) save() error {
+	if !r.dirty {
+		return nil
+	}
+	return r.tx.Set(rowIDKey(r.table.Name), binary.LittleEndian.AppendUint64(nil, uint64(r.next)))
+}
+
+// planRows returns the operator that finds the rows of an UPDATE or DELETE.
+func (b *binder) planRows(name string, where Expr) (*Table, *scan, error) {
+	table, err := LoadTable(b.tx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	s := &scope{}
+	if err := s.add(table.Name, "", table); err != nil {
+		return nil, nil, err
+	}
+	cond, err := b.bindCondition(where, s, "WHERE")
+	if err != nil {
+		return nil, nil, err
+	}
+	var root operator
+	return table, b.planJoins(&root, s, nil, []Expr{nil}, cond), nil
+}
+
+// collect reads all rows before the first one is changed, so that a statement
+// never sees its own changes.
+func collect(rows operator) ([][]Value, error) {
+	if err := rows.open(&evalContext{}); err != nil {
+		return nil, err
+	}
+	var list [][]Value
+	for {
+		row, err := rows.next()
+		if err != nil || row == nil {
+			return list, err
+		}
+		list = append(list, row)
+	}
+}
+
+// change is an UPDATE with bound expressions.
+type change struct {
+	table   *Table
+	rows    *scan
+	columns []int
+	values  []Expr
+}
+
+func (b *binder) planUpdate(stmt *Update) (*change, error) {
+	table, rows, err := b.planRows(stmt.Table, stmt.Where)
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range stmt.Items {
-		if item.Star {
-			return nil, fmt.Errorf("sql: SELECT * requires a FROM clause")
-		}
-		if err := validateExpr(item.Expr, nil); err != nil {
-			return nil, err
-		}
-	}
-	for _, item := range stmt.OrderBy {
-		if n, ok := parseOrdinal(item.Expr); ok {
-			if n < 1 || n > len(columns) {
-				return nil, fmt.Errorf("sql: ORDER BY position %d is out of range", n)
-			}
-			continue
-		}
-		if ref, ok := item.Expr.(*ColumnRef); ok && ref.Table == "" {
-			if _, ok := aliasIndex(ref, columns); ok {
-				continue
-			}
-		}
-		if err := validateExpr(item.Expr, nil); err != nil {
-			return nil, err
-		}
-	}
-
-	grouped := false
-	for _, expr := range exprs {
-		if containsAggregate(expr) {
-			grouped = true
-		}
-	}
-	ctx := &evalContext{group: grouped}
-	values := make([]Value, len(exprs))
-	for i, expr := range exprs {
-		v, err := evalExpr(expr, ctx)
-		if err != nil {
-			return nil, err
-		}
-		values[i] = v
-	}
-	order := make([]Value, len(stmt.OrderBy))
-	for i, item := range stmt.OrderBy {
-		v, err := orderValue(item, ctx, values, columns)
-		if err != nil {
-			return nil, err
-		}
-		order[i] = v
-	}
-
-	out := [][]Value{values}
-	offset := 0
-	if stmt.Offset != nil {
-		offset = *stmt.Offset
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	if offset > len(out) {
-		offset = len(out)
-	}
-	out = out[offset:]
-	if stmt.Limit != nil {
-		limit := *stmt.Limit
-		if limit < 0 {
-			limit = 0
-		}
-		if limit < len(out) {
-			out = out[:limit]
-		}
-	}
-	return &Result{Columns: columns, Rows: out}, nil
-}
-
-func execUpdate(tx *db.Tx, stmt *Update) (res *Result, err error) {
-	table, err := LoadTable(tx, stmt.Table)
-	if err != nil {
-		return nil, err
-	}
-
-	assignments := make([]int, len(stmt.Assignments))
-	seen := make(map[int]bool)
-	for i, a := range stmt.Assignments {
+	c := &change{table: table, rows: rows}
+	s := &scope{tables: []scopeTable{{name: table.Name, table: table}}}
+	for _, a := range stmt.Assignments {
 		idx, ok := table.ColumnIndex(a.Column)
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrColumnNotFound, a.Column)
 		}
-		if seen[idx] {
+		if slices.Contains(c.columns, idx) {
 			return nil, fmt.Errorf("sql: column %q assigned more than once", a.Column)
 		}
-		seen[idx] = true
-		assignments[i] = idx
-		if err := validateExpr(a.Value, table); err != nil {
-			return nil, err
-		}
-	}
-	if stmt.Where != nil {
-		if err := validateExpr(stmt.Where, table); err != nil {
-			return nil, err
-		}
-	}
-
-	dirtySchema := false
-	defer func() {
-		if dirtySchema {
-			if serr := SaveTable(tx, table); serr != nil && err == nil {
-				res = nil
-				err = serr
-			}
-		}
-	}()
-
-	type match struct {
-		key []byte
-		row []Value
-	}
-	var matches []match
-	var scanErr error
-	prefix := tableRowPrefix(table.Name)
-	if err := tx.Scan(prefix, prefixEnd(prefix), func(key, value []byte) bool {
-		row, err := decodeRow(value, table)
-		if err != nil {
-			scanErr = err
-			return false
-		}
-		if stmt.Where != nil {
-			keep, perr := evalPredicate(stmt.Where, &evalContext{table: table, row: row})
-			if perr != nil {
-				scanErr = perr
-				return false
-			}
-			if !keep {
-				return true
-			}
-		}
-		matches = append(matches, match{key: append([]byte(nil), key...), row: row})
-		return true
-	}); err != nil {
-		return nil, err
-	}
-	if scanErr != nil {
-		return nil, scanErr
-	}
-
-	affected := 0
-	for _, m := range matches {
-		newRow := append([]Value(nil), m.row...)
-		for i, a := range stmt.Assignments {
-			idx := assignments[i]
-			value, err := evalExpr(a.Value, &evalContext{table: table, row: m.row})
-			if err != nil {
-				return nil, err
-			}
-			value, err = CoerceColumn(value, table.Columns[idx])
-			if err != nil {
-				return nil, fmt.Errorf("sql: column %s: %w", table.Columns[idx].Name, err)
-			}
-			newRow[idx] = value
-		}
-
-		for i, col := range table.Columns {
-			if col.NotNull && newRow[i].Null {
-				return nil, fmt.Errorf("%w: column %s cannot be NULL", ErrConstraint, col.Name)
-			}
-		}
-
-		pkCol := table.Columns[table.PK]
-		if pkCol.Hidden && newRow[table.PK].Type == IntegerType && !newRow[table.PK].Null {
-			if newRow[table.PK].Int >= table.NextRowID {
-				table.NextRowID = newRow[table.PK].Int + 1
-				dirtySchema = true
-			}
-		}
-
-		if err := checkUnique(tx, table, newRow, m.key); err != nil {
-			return nil, err
-		}
-
-		oldPK, err := encodePK(m.row[table.PK])
+		value, err := b.bindCondition(a.Value, s, "UPDATE")
 		if err != nil {
 			return nil, err
 		}
-		newPK, err := encodePK(newRow[table.PK])
-		if err != nil {
+		if err := b.typeParam(value, table.Columns[idx]); err != nil {
 			return nil, err
 		}
-		oldKey := rowKey(table.Name, oldPK)
-		newKey := rowKey(table.Name, newPK)
-
-		if !bytes.Equal(oldKey, newKey) {
-			if _, err := tx.Get(newKey); err == nil {
-				return nil, fmt.Errorf("%w: duplicate primary key in %s", ErrConstraint, table.Name)
-			} else if !errors.Is(err, db.ErrNotFound) {
-				return nil, err
-			}
-			tx.Delete(oldKey)
-		}
-
-		value, err := encodeRow(newRow)
-		if err != nil {
-			return nil, err
-		}
-		if err := tx.Set(newKey, value); err != nil {
-			return nil, err
-		}
-		affected++
+		c.columns = append(c.columns, idx)
+		c.values = append(c.values, value)
 	}
-
-	return &Result{RowsAffected: affected, Message: fmt.Sprintf("%d row(s) updated", affected)}, nil
+	return c, nil
 }
 
-func execDelete(tx *db.Tx, stmt *Delete) (*Result, error) {
-	table, err := LoadTable(tx, stmt.Table)
+func (b *binder) execUpdate(stmt *Update) (*Result, error) {
+	c, err := b.planUpdate(stmt)
 	if err != nil {
 		return nil, err
 	}
-	if stmt.Where != nil {
-		if err := validateExpr(stmt.Where, table); err != nil {
+	table := c.table
+	oldRows, err := collect(c.rows)
+	if err != nil {
+		return nil, err
+	}
+	ids := &rowIDs{tx: b.tx, table: table}
+	newRows := make([][]Value, len(oldRows))
+	for i, old := range oldRows {
+		row := slices.Clone(old)
+		for j, col := range c.columns {
+			if row[col], err = columnValue(c.values[j], &evalContext{row: old}, table.Columns[col]); err != nil {
+				return nil, err
+			}
+		}
+		if err := checkNotNull(table, row); err != nil {
+			return nil, err
+		}
+		if table.Columns[table.PK].Hidden && slices.Contains(c.columns, table.PK) {
+			if err := ids.assign(row, true); err != nil {
+				return nil, err
+			}
+		}
+		newRows[i] = row
+	}
+
+	w := newTableWriter(b.tx, table)
+	if len(oldRows) > 1 && table.anyUnique(c.columns) {
+		// Row by row, "SET n = n + 1" would collide with the next row's old
+		// value. Take all rows out first.
+		for _, old := range oldRows {
+			if err := w.replace(old, nil); err != nil {
+				return nil, err
+			}
+		}
+		clear(oldRows)
+	}
+	for i, row := range newRows {
+		if err := w.replace(oldRows[i], row); err != nil {
 			return nil, err
 		}
 	}
-
-	var keys [][]byte
-	var scanErr error
-	prefix := tableRowPrefix(table.Name)
-	if err := tx.Scan(prefix, prefixEnd(prefix), func(key, value []byte) bool {
-		if stmt.Where == nil {
-			keys = append(keys, append([]byte(nil), key...))
-			return true
-		}
-		row, err := decodeRow(value, table)
-		if err != nil {
-			scanErr = err
-			return false
-		}
-		keep, err := evalPredicate(stmt.Where, &evalContext{table: table, row: row})
-		if err != nil {
-			scanErr = err
-			return false
-		}
-		if keep {
-			keys = append(keys, append([]byte(nil), key...))
-		}
-		return true
-	}); err != nil {
+	if err := w.finish(); err != nil {
 		return nil, err
 	}
-	if scanErr != nil {
-		return nil, scanErr
+	if err := ids.save(); err != nil {
+		return nil, err
 	}
+	n := len(newRows)
+	return &Result{RowsAffected: n, Message: fmt.Sprintf("%d row(s) updated", n)}, nil
+}
 
-	for _, key := range keys {
-		tx.Delete(key)
+// anyUnique reports whether one of the columns must have distinct values.
+func (t *Table) anyUnique(columns []int) bool {
+	if slices.Contains(columns, t.PK) {
+		return true
 	}
-	return &Result{RowsAffected: len(keys), Message: fmt.Sprintf("%d row(s) deleted", len(keys))}, nil
+	for _, idx := range t.Indexes {
+		if idx.Unique && slices.ContainsFunc(idx.Columns, func(col int) bool { return slices.Contains(columns, col) }) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *binder) execDelete(stmt *Delete) (*Result, error) {
+	table, rows, err := b.planRows(stmt.Table, stmt.Where)
+	if err != nil {
+		return nil, err
+	}
+	doomed, err := collect(rows)
+	if err != nil {
+		return nil, err
+	}
+	w := newTableWriter(b.tx, table)
+	for _, row := range doomed {
+		if err := w.replace(row, nil); err != nil {
+			return nil, err
+		}
+	}
+	if err := w.finish(); err != nil {
+		return nil, err
+	}
+	return &Result{RowsAffected: len(doomed), Message: fmt.Sprintf("%d row(s) deleted", len(doomed))}, nil
 }
 
 func execShowTables(tx *db.Tx) (*Result, error) {
@@ -801,7 +532,14 @@ func execShowTables(tx *db.Tx) (*Result, error) {
 	for i, table := range tables {
 		rows[i] = []Value{TextValue(table.Name)}
 	}
-	return &Result{Columns: []string{"table"}, Rows: rows}, nil
+	return &Result{Columns: []string{"table"}, Types: []DataType{TextType}, Rows: rows}, nil
+}
+
+func yesNo(b bool) Value {
+	if b {
+		return TextValue("YES")
+	}
+	return TextValue("NO")
 }
 
 func execDescribe(tx *db.Tx, stmt *Describe) (*Result, error) {
@@ -809,201 +547,39 @@ func execDescribe(tx *db.Tx, stmt *Describe) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows := make([][]Value, len(table.Columns))
-	for i, col := range table.Columns {
+	res := &Result{
+		Columns: []string{"column", "type", "nullable", "default", "primary_key"},
+		Types:   []DataType{TextType, TextType, TextType, 0, TextType},
+	}
+	for _, col := range table.Columns {
 		defaultValue := NullValue()
 		if col.Default != nil {
 			defaultValue = *col.Default
-		}
-		nullable := "YES"
-		if col.NotNull {
-			nullable = "NO"
-		}
-		primary := "NO"
-		if col.PrimaryKey {
-			primary = "YES"
 		}
 		typeName := col.Type.String()
 		if col.Type == VectorType {
 			typeName = fmt.Sprintf("VECTOR(%d)", col.VectorDim)
 		}
-		rows[i] = []Value{
-			TextValue(col.Name),
-			TextValue(typeName),
-			TextValue(nullable),
-			defaultValue,
-			TextValue(primary),
-		}
+		res.Rows = append(res.Rows, []Value{
+			TextValue(col.Name), TextValue(typeName), yesNo(!col.NotNull), defaultValue, yesNo(col.PrimaryKey),
+		})
 	}
-	return &Result{
-		Columns: []string{"column", "type", "nullable", "default", "primary_key"},
-		Rows:    rows,
-	}, nil
+	return res, nil
 }
 
-func scanTable(tx *db.Tx, table *Table) ([][]Value, error) {
-	var rows [][]Value
-	var scanErr error
+// scanRows calls visit for every row of a table, in the order of the primary key.
+func scanRows(tx *db.Tx, table *Table, visit func(row []Value) error) error {
 	prefix := tableRowPrefix(table.Name)
+	var visitErr error
 	err := tx.Scan(prefix, prefixEnd(prefix), func(_, value []byte) bool {
-		row, err := decodeRow(value, table)
-		if err != nil {
-			scanErr = err
-			return false
+		var row []Value
+		if row, visitErr = decodeRow(value, table); visitErr == nil {
+			visitErr = visit(row)
 		}
-		rows = append(rows, row)
-		return true
+		return visitErr == nil
 	})
-	if err != nil {
-		return nil, err
+	if visitErr != nil {
+		return visitErr
 	}
-	if scanErr != nil {
-		return nil, scanErr
-	}
-	return rows, nil
-}
-
-func expandSelectItems(table *Table, items []SelectItem) ([]string, []Expr, error) {
-	var columns []string
-	var exprs []Expr
-	for _, item := range items {
-		if item.Star {
-			if table == nil {
-				return nil, nil, fmt.Errorf("sql: SELECT * requires a FROM clause")
-			}
-			for _, idx := range table.VisibleColumns() {
-				col := table.Columns[idx]
-				columns = append(columns, col.Name)
-				exprs = append(exprs, &ColumnRef{Name: col.Name})
-			}
-			continue
-		}
-		name := item.Alias
-		if name == "" {
-			if ref, ok := item.Expr.(*ColumnRef); ok {
-				name = ref.Name
-			} else {
-				name = FormatExpr(item.Expr)
-			}
-		}
-		columns = append(columns, name)
-		exprs = append(exprs, item.Expr)
-	}
-	if len(columns) == 0 {
-		return nil, nil, fmt.Errorf("sql: SELECT list is empty")
-	}
-	return columns, exprs, nil
-}
-
-func groupRows(table *Table, rows [][]Value, exprs []Expr) ([][][]Value, error) {
-	if len(exprs) == 0 {
-		return [][][]Value{rows}, nil
-	}
-	index := make(map[string]int)
-	var groups [][][]Value
-	for _, row := range rows {
-		ctx := &evalContext{table: table, row: row}
-		var key strings.Builder
-		for _, expr := range exprs {
-			v, err := evalExpr(expr, ctx)
-			if err != nil {
-				return nil, err
-			}
-			k := v.Key()
-			fmt.Fprintf(&key, "%d:%s", len(k), k)
-		}
-		keyStr := key.String()
-		idx, ok := index[keyStr]
-		if !ok {
-			idx = len(groups)
-			index[keyStr] = idx
-			groups = append(groups, nil)
-		}
-		groups[idx] = append(groups[idx], row)
-	}
-	return groups, nil
-}
-
-func aliasIndex(ref *ColumnRef, columns []string) (int, bool) {
-	for i, name := range columns {
-		if strings.EqualFold(name, ref.Name) {
-			return i, true
-		}
-	}
-	return 0, false
-}
-
-func orderValue(item OrderItem, ctx *evalContext, out []Value, columns []string) (Value, error) {
-	if ref, ok := item.Expr.(*ColumnRef); ok && ref.Table == "" {
-		if idx, ok := aliasIndex(ref, columns); ok {
-			return out[idx], nil
-		}
-	}
-	if n, ok := parseOrdinal(item.Expr); ok {
-		if n >= 1 && n <= len(out) {
-			return out[n-1], nil
-		}
-		return Value{}, fmt.Errorf("sql: ORDER BY position %d is out of range", n)
-	}
-	return evalExpr(item.Expr, ctx)
-}
-
-func evalPredicate(e Expr, ctx *evalContext) (bool, error) {
-	v, err := evalExpr(e, ctx)
-	if err != nil {
-		return false, err
-	}
-	truth, ok := Truthy(v)
-	if !ok {
-		return false, nil
-	}
-	return truth, nil
-}
-
-func checkUnique(tx *db.Tx, table *Table, row []Value, skipKey []byte) error {
-	for i, col := range table.Columns {
-		if !col.Unique || i == table.PK || row[i].Null {
-			continue
-		}
-		var conflict error
-		prefix := tableRowPrefix(table.Name)
-		if err := tx.Scan(prefix, prefixEnd(prefix), func(key, value []byte) bool {
-			if skipKey != nil && bytes.Equal(key, skipKey) {
-				return true
-			}
-			other, err := decodeRow(value, table)
-			if err != nil {
-				conflict = err
-				return false
-			}
-			if other[i].Null {
-				return true
-			}
-			cmp, err := CompareValues(row[i], other[i])
-			if err != nil {
-				conflict = err
-				return false
-			}
-			if cmp == 0 {
-				conflict = fmt.Errorf("%w: UNIQUE constraint failed on %s.%s", ErrConstraint, table.Name, col.Name)
-				return false
-			}
-			return true
-		}); err != nil {
-			return err
-		}
-		if conflict != nil {
-			return conflict
-		}
-	}
-	return nil
-}
-
-func rowKeyForValues(values []Value) string {
-	var b strings.Builder
-	for _, v := range values {
-		k := v.Key()
-		fmt.Fprintf(&b, "%d:%s", len(k), k)
-	}
-	return b.String()
+	return err
 }

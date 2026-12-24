@@ -92,10 +92,22 @@ func encodeRow(row []Value) ([]byte, error) {
 // type. The schema is authoritative for display and expression typing.
 func decodeRow(data []byte, table *Table) ([]Value, error) {
 	row := make([]Value, len(table.Columns))
+	return row, decodeInto(row, data, table)
+}
+
+// decodeInto is decodeRow for a row that the caller has allocated.
+func decodeInto(row []Value, data []byte, table *Table) error {
 	pos := 0
 	for i := range table.Columns {
 		if pos >= len(data) {
-			return nil, fmt.Errorf("sql: truncated row for table %s", table.Name)
+			if col := table.Columns[i]; col.Added {
+				// The row is older than the column.
+				if row[i] = (Value{Type: col.Type, Null: true}); col.Default != nil {
+					row[i] = *col.Default
+				}
+				continue
+			}
+			return fmt.Errorf("sql: truncated row for table %s", table.Name)
 		}
 		tag := data[pos]
 		pos++
@@ -105,34 +117,34 @@ func decodeRow(data []byte, table *Table) ([]Value, error) {
 			v = NullValue()
 		case tagInt:
 			if pos+8 > len(data) {
-				return nil, fmt.Errorf("sql: truncated integer in row")
+				return fmt.Errorf("sql: truncated integer in row")
 			}
 			v = IntValue(int64(binary.LittleEndian.Uint64(data[pos : pos+8])))
 			pos += 8
 		case tagReal:
 			if pos+8 > len(data) {
-				return nil, fmt.Errorf("sql: truncated real in row")
+				return fmt.Errorf("sql: truncated real in row")
 			}
 			v = RealValue(math.Float64frombits(binary.LittleEndian.Uint64(data[pos : pos+8])))
 			pos += 8
 		case tagText:
 			n, adv := binary.Uvarint(data[pos:])
-			if adv <= 0 || pos+adv+int(n) > len(data) {
-				return nil, fmt.Errorf("sql: truncated text in row")
+			if adv <= 0 || n > uint64(len(data)-pos-adv) {
+				return fmt.Errorf("sql: truncated text in row")
 			}
 			pos += adv
 			v = TextValue(string(data[pos : pos+int(n)]))
 			pos += int(n)
 		case tagBool:
 			if pos >= len(data) {
-				return nil, fmt.Errorf("sql: truncated boolean in row")
+				return fmt.Errorf("sql: truncated boolean in row")
 			}
 			v = BoolValue(data[pos] != 0)
 			pos++
 		case tagVector:
 			n, adv := binary.Uvarint(data[pos:])
 			if adv <= 0 || n > uint64((len(data)-pos-adv)/4) {
-				return nil, fmt.Errorf("sql: truncated vector in row")
+				return fmt.Errorf("sql: truncated vector in row")
 			}
 			pos += adv
 			vector := make([]float32, int(n))
@@ -142,13 +154,16 @@ func decodeRow(data []byte, table *Table) ([]Value, error) {
 			}
 			v = VectorValue(vector)
 		default:
-			return nil, fmt.Errorf("sql: unknown row tag %d", tag)
+			return fmt.Errorf("sql: unknown row tag %d", tag)
 		}
 		coerced, err := CoerceColumn(v, table.Columns[i])
 		if err != nil {
-			return nil, fmt.Errorf("sql: column %s: %w", table.Columns[i].Name, err)
+			return fmt.Errorf("sql: column %s: %w", table.Columns[i].Name, err)
 		}
 		row[i] = coerced
 	}
-	return row, nil
+	if pos != len(data) {
+		return fmt.Errorf("sql: %d extra bytes in a row of table %s", len(data)-pos, table.Name)
+	}
+	return nil
 }

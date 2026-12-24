@@ -514,15 +514,15 @@ func TestAutoRowIDAfterFailedInsertInTransaction(t *testing.T) {
 	mustExec(t, e, `CREATE TABLE t (v TEXT NOT NULL)`)
 	mustExec(t, e, `BEGIN`)
 
-	// The second row fails, but the first row stays in the transaction. The
-	// auto-increment counter must advance so the next insert does not collide.
+	// The second row fails, so the statement leaves nothing behind: neither the
+	// first row nor the rowid it used.
 	if _, err := e.Exec(`INSERT INTO t (v) VALUES ('a'), (NULL)`); err == nil {
 		t.Fatal("multi-row insert with NULL succeeded")
 	}
 	mustExec(t, e, `INSERT INTO t (v) VALUES ('b')`)
 
 	res := mustExec(t, e, `SELECT rowid, v FROM t ORDER BY rowid`)
-	checkRows(t, res, [][]string{{"1", "a"}, {"2", "b"}})
+	checkRows(t, res, [][]string{{"1", "b"}})
 	mustExec(t, e, `ROLLBACK`)
 	res = mustExec(t, e, `SELECT COUNT(*) FROM t`)
 	checkRows(t, res, [][]string{{"0"}})

@@ -23,6 +23,8 @@ const (
 	TokenString
 	// TokenSymbol is an operator or punctuation.
 	TokenSymbol
+	// TokenParam is a statement parameter: ? or $1.
+	TokenParam
 )
 
 func (k TokenKind) String() string {
@@ -41,6 +43,8 @@ func (k TokenKind) String() string {
 		return "string"
 	case TokenSymbol:
 		return "symbol"
+	case TokenParam:
+		return "parameter"
 	default:
 		return "unknown"
 	}
@@ -51,6 +55,9 @@ type Token struct {
 	Kind TokenKind
 	Text string
 	Pos  int
+	// Quoted is set for an identifier in double quotes, which is never taken
+	// for a word of the grammar.
+	Quoted bool
 }
 
 func (t Token) String() string {
@@ -124,7 +131,16 @@ func (l *Lexer) Next() (Token, error) {
 		if err != nil {
 			return Token{}, err
 		}
-		return Token{Kind: TokenIdent, Text: text, Pos: start}, nil
+		return Token{Kind: TokenIdent, Text: text, Pos: start, Quoted: true}, nil
+	case c == '?':
+		l.pos++
+		return Token{Kind: TokenParam, Text: "?", Pos: start}, nil
+	case c == '$' && l.pos+1 < len(l.input) && isDigit(l.input[l.pos+1]):
+		l.pos++
+		for l.pos < len(l.input) && isDigit(l.input[l.pos]) {
+			l.pos++
+		}
+		return Token{Kind: TokenParam, Text: l.input[start:l.pos], Pos: start}, nil
 	case isDigit(c):
 		return l.scanNumber()
 	case isIdentStart(c):
