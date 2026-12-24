@@ -118,7 +118,7 @@ func isLoopback(addr string) bool {
 
 // passwd reads a password and prints the account line for the user file.
 func passwd(args []string) error {
-	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
 		return errors.New("usage: soldierdb passwd USER >> users.txt")
 	}
 	if strings.ContainsAny(args[0], ":\n") || strings.HasPrefix(args[0], "#") {
