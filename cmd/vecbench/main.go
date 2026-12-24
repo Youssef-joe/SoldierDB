@@ -136,35 +136,38 @@ func run() error {
 	return nil
 }
 
-// measure runs all queries and prints a line of the table. It returns the ids.
-func measure(e *sql.Engine, name, where string, exact bool, queries [][]float32, truth [][]int64) ([][]int64, error) {
+// measure runs all queries and prints a line of the table. It returns the
+// distances of the rows it found. A row counts as a true neighbour if it is as
+// close as the last one of the exact result: which of several rows with the same
+// distance are returned is arbitrary.
+func measure(e *sql.Engine, name, where string, exact bool, queries [][]float32, truth [][]float64) ([][]float64, error) {
 	order := "EUCLIDEAN_DISTANCE(e, ?)"
 	if exact {
 		order += " + 0" // no longer the form that the planner uses the index for
 	}
-	stmt, err := e.Prepare(`SELECT id FROM v ` + where + ` ORDER BY ` + order + ` LIMIT 10`)
+	stmt, err := e.Prepare(`SELECT EUCLIDEAN_DISTANCE(e, ?) FROM v ` + where + ` ORDER BY ` + order + ` LIMIT 10`)
 	if err != nil {
 		return nil, err
 	}
 	var times []time.Duration
 	var pages int64
 	found, total := 0, 0
-	ids := make([][]int64, len(queries))
+	distances := make([][]float64, len(queries))
 	for i, q := range queries {
 		start := time.Now()
-		res, err := stmt.Exec(q)
+		res, err := stmt.Exec(q, q)
 		if err != nil {
 			return nil, err
 		}
 		times = append(times, time.Since(start))
 		pages += res.PagesRead
 		for _, row := range res.Rows {
-			ids[i] = append(ids[i], row[0].Int)
+			distances[i] = append(distances[i], row[0].Real)
 		}
 		if truth != nil {
 			total += len(truth[i])
-			for _, id := range ids[i] {
-				if slices.Contains(truth[i], id) {
+			for _, d := range distances[i] {
+				if d <= truth[i][len(truth[i])-1] {
 					found++
 				}
 			}
@@ -179,7 +182,7 @@ func measure(e *sql.Engine, name, where string, exact bool, queries [][]float32,
 		return fmt.Sprintf("%.2f ms", float64(times[int(p*float64(len(times)-1))].Microseconds())/1000)
 	}
 	fmt.Printf("| %s | %.3f | %s | %s | %d |\n", name, recall, at(0.5), at(0.99), pages/int64(len(queries)))
-	return ids, nil
+	return distances, nil
 }
 
 // readVectors reads up to limit vectors: each is its dimension as int32, followed
