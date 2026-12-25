@@ -272,9 +272,10 @@ func (*Unary) expression() {}
 
 // FuncCall is a scalar or aggregate function call.
 type FuncCall struct {
-	Name string
-	Args []Expr
-	Star bool
+	Name     string
+	Args     []Expr
+	Star     bool
+	Distinct bool
 }
 
 func (*FuncCall) expression() {}
@@ -372,7 +373,11 @@ func FormatExpr(e Expr) string {
 		for i, arg := range x.Args {
 			args[i] = FormatExpr(arg)
 		}
-		return x.Name + "(" + strings.Join(args, ", ") + ")"
+		list := strings.Join(args, ", ")
+		if x.Distinct {
+			list = "DISTINCT " + list
+		}
+		return x.Name + "(" + list + ")"
 	case *Cast:
 		typ := x.Type.String()
 		if x.Type == VectorType {

@@ -33,7 +33,8 @@ What it can do:
   and an optional write-ahead log with group commit
 - **Transactions:** readers never wait, writers run one at a time or concurrently
   with conflict detection ([docs/CONCURRENCY.md](docs/CONCURRENCY.md))
-- **SQL:** indexes, joins, subqueries, grouping, parameters and `EXPLAIN`
+- **SQL:** indexes, joins, subqueries, grouping, `DISTINCT` aggregates,
+  parameters and `EXPLAIN`
   ([docs/SQL.md](docs/SQL.md))
 - **Vectors:** an HNSW index that works together with filters
   ([docs/VECTOR.md](docs/VECTOR.md))

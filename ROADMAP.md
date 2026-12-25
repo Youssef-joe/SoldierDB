@@ -59,7 +59,7 @@ write-ahead log (#16), integrity check (#17), reuse of pages within a transactio
 - [ ] Hash join for equality conditions without an index (#55)
 - [ ] ANALYZE: statistics and a cost model for the planner (#56) `research`
 - [ ] EXPLAIN ANALYZE: rows and time per operator (#57) `good first issue`
-- [ ] COUNT(DISTINCT x) and other DISTINCT aggregates (#58) `good first issue`
+- [x] COUNT(DISTINCT x) and other DISTINCT aggregates (#58) `good first issue`
 - [ ] INSERT ... SELECT, ON CONFLICT and RETURNING (#59)
 - [ ] ALTER TABLE: DROP COLUMN, RENAME COLUMN, RENAME TO (#60)
 - [ ] Primary keys with several columns (#61)

@@ -68,6 +68,10 @@ LIMIT 10 OFFSET 20;
   `[NOT] IN`, `[NOT] BETWEEN`, `[NOT] LIKE`.
 - Functions: `COUNT SUM AVG MIN MAX`, `UPPER LOWER LENGTH TRIM ABS ROUND COALESCE
   IFNULL NULLIF`, and the vector functions.
+- `COUNT`, `SUM`, `AVG`, `MIN` and `MAX` accept `DISTINCT` before a single
+  expression. For example, `COUNT(DISTINCT city)` counts each non-null city
+  once per group. Other aggregates in the query still see every row unless
+  they also specify `DISTINCT`. Use `COUNT(*)` to count all rows.
 - `NULL` sorts first.
 
 ## Parameters

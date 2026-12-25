@@ -105,6 +105,30 @@ func TestSubqueries(t *testing.T) {
 	})
 }
 
+func TestDistinctAggregates(t *testing.T) {
+	e, _ := openEngine(t)
+	defer e.Close()
+	mustExec(t, e, `CREATE TABLE scores (team TEXT, score INTEGER);
+		INSERT INTO scores VALUES ('a', 2), ('a', 2), ('a', 5), ('a', NULL),
+			('b', 2), ('b', 2), ('c', NULL)`)
+	queryCases(t, e, [][2]string{
+		{`SELECT team, COUNT(*), COUNT(score), COUNT(DISTINCT score), SUM(score), SUM(DISTINCT score),
+			AVG(DISTINCT score), MIN(DISTINCT score), MAX(DISTINCT score)
+			FROM scores GROUP BY team ORDER BY team`,
+			"a|4|3|2|9|7|3.5|2|5, b|2|2|1|4|2|2|2|2, c|1|0|0|NULL|NULL|NULL|NULL|NULL"},
+		{`SELECT team, COUNT(DISTINCT score) FROM scores GROUP BY team HAVING COUNT(DISTINCT score) > 1`, "a|2"},
+		{`SELECT count(distinct team), COUNT(DISTINCT score + 1) FROM scores`, "3|2"},
+		{`SELECT COUNT(DISTINCT score), SUM(DISTINCT score) FROM scores WHERE score < 0`, "0|NULL"},
+	})
+	res := mustExec(t, e, `SELECT COUNT(score), COUNT(DISTINCT score) FROM scores`)
+	if got := fmt.Sprint(res.Columns); got != "[COUNT(score) COUNT(DISTINCT score)]" {
+		t.Errorf("aggregate column names: %s", got)
+	}
+	wantError(t, e, `SELECT COUNT(DISTINCT *) FROM scores`, "DISTINCT")
+	wantError(t, e, `SELECT COUNT(DISTINCT team, score) FROM scores`, "exactly one argument")
+	wantError(t, e, `SELECT ABS(DISTINCT score) FROM scores`, "DISTINCT")
+}
+
 func TestIntegerOverflow(t *testing.T) {
 	e, _ := openEngine(t)
 	defer e.Close()
