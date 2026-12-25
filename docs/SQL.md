@@ -82,8 +82,18 @@ result, err := stmt.Exec(42)
 
 ## Transactions
 
-`BEGIN [EXCLUSIVE | CONCURRENT]`, `COMMIT`, `ROLLBACK`. See
-[CONCURRENCY.md](CONCURRENCY.md).
+`BEGIN [EXCLUSIVE | CONCURRENT]`, `COMMIT`, `ROLLBACK`, and savepoints:
+`SAVEPOINT name`, `ROLLBACK TO [SAVEPOINT] name`, `RELEASE [SAVEPOINT] name`.
+See [CONCURRENCY.md](CONCURRENCY.md).
+
+- A savepoint belongs to the transaction that made it. Outside a transaction
+  the three savepoint statements are errors.
+- `ROLLBACK TO name` undoes everything since the newest savepoint with that
+  name, ends the savepoints nested in it, and keeps the named savepoint so it
+  can be rolled back to again.
+- `RELEASE name` ends the newest savepoint with that name and the savepoints
+  nested in it, keeping their writes.
+- The same name can be used more than once; the newest one is the one found.
 
 ## Looking inside
 

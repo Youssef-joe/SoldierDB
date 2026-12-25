@@ -272,7 +272,7 @@ func (p *Parser) parseStatement() (Statement, error) {
 		case "COMMIT":
 			return &Commit{}, p.skipTransactionWord()
 		case "ROLLBACK":
-			return &Rollback{}, p.skipTransactionWord()
+			return p.parseRollback()
 		case "SHOW":
 			if err := p.next(); err != nil {
 				return nil, err
@@ -316,6 +316,10 @@ func (p *Parser) parseStatement() (Statement, error) {
 		return p.parsePragma()
 	case p.isWord("VACUUM"):
 		return &Vacuum{}, p.next()
+	case p.isWord("SAVEPOINT"):
+		return p.parseSavepoint()
+	case p.isWord("RELEASE"):
+		return p.parseRelease()
 	}
 	return nil, p.errorf("unexpected %s at start of statement", p.tok)
 }
@@ -326,6 +330,59 @@ func (p *Parser) skipTransactionWord() error {
 	}
 	_, err := p.acceptKeyword("TRANSACTION")
 	return err
+}
+
+// parseRollback parses ROLLBACK [TRANSACTION] and ROLLBACK [TRANSACTION] TO
+// [SAVEPOINT] name.
+func (p *Parser) parseRollback() (Statement, error) {
+	if err := p.next(); err != nil { // ROLLBACK
+		return nil, err
+	}
+	if _, err := p.acceptKeyword("TRANSACTION"); err != nil {
+		return nil, err
+	}
+	to, err := p.acceptWord("TO")
+	if err != nil {
+		return nil, err
+	}
+	if !to {
+		return &Rollback{}, nil
+	}
+	if _, err := p.acceptWord("SAVEPOINT"); err != nil {
+		return nil, err
+	}
+	name, err := p.parseName()
+	if err != nil {
+		return nil, err
+	}
+	return &RollbackTo{Name: name}, nil
+}
+
+// parseSavepoint parses SAVEPOINT name.
+func (p *Parser) parseSavepoint() (Statement, error) {
+	if err := p.next(); err != nil { // SAVEPOINT
+		return nil, err
+	}
+	name, err := p.parseName()
+	if err != nil {
+		return nil, err
+	}
+	return &Savepoint{Name: name}, nil
+}
+
+// parseRelease parses RELEASE [SAVEPOINT] name.
+func (p *Parser) parseRelease() (Statement, error) {
+	if err := p.next(); err != nil { // RELEASE
+		return nil, err
+	}
+	if _, err := p.acceptWord("SAVEPOINT"); err != nil {
+		return nil, err
+	}
+	name, err := p.parseName()
+	if err != nil {
+		return nil, err
+	}
+	return &Release{Name: name}, nil
 }
 
 func (p *Parser) parseBegin() (Statement, error) {

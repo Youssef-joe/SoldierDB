@@ -511,6 +511,8 @@ func errorCode(err error) string {
 		return "25001"
 	case errors.Is(err, sql.ErrNoTransaction):
 		return "25P01"
+	case errors.Is(err, sql.ErrSavepointNotFound):
+		return "3B001"
 	case errors.Is(err, db.ErrClosed):
 		return "57P01"
 	case strings.Contains(text, "division by zero"):
@@ -584,6 +586,14 @@ func (c *conn) run(p *prepared, args []any) (*sql.Result, error) {
 			c.failed = false
 			_, err := c.session.Exec("ROLLBACK")
 			return &sql.Result{Message: "ROLLBACK"}, err
+		case *sql.RollbackTo:
+			// ROLLBACK TO a savepoint ends the failed state and keeps the
+			// transaction open.
+			res, err := p.stmt.Exec(args...)
+			if err == nil {
+				c.failed = false
+			}
+			return res, err
 		}
 		return nil, &pgError{"25P02", "the transaction has failed, statements are ignored until ROLLBACK"}
 	}
@@ -686,7 +696,7 @@ func (c *conn) complete(p *prepared, res *sql.Result, rows int) {
 			tag = "EXPLAIN"
 		case *sql.Vacuum:
 			tag = "VACUUM"
-		case *sql.Begin, *sql.Commit, *sql.Rollback:
+		case *sql.Begin, *sql.Commit, *sql.Rollback, *sql.Savepoint, *sql.RollbackTo, *sql.Release:
 			tag = res.Message
 		default:
 			tag = "SHOW"

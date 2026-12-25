@@ -210,6 +210,27 @@ type Rollback struct{}
 
 func (*Rollback) statement() {}
 
+// Savepoint is SAVEPOINT name.
+type Savepoint struct {
+	Name string
+}
+
+func (*Savepoint) statement() {}
+
+// RollbackTo is ROLLBACK [TRANSACTION] TO [SAVEPOINT] name.
+type RollbackTo struct {
+	Name string
+}
+
+func (*RollbackTo) statement() {}
+
+// Release is RELEASE [SAVEPOINT] name.
+type Release struct {
+	Name string
+}
+
+func (*Release) statement() {}
+
 // ShowTables is SHOW TABLES.
 type ShowTables struct{}
 
