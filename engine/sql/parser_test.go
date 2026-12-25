@@ -2,6 +2,7 @@ package sql
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -243,6 +244,49 @@ func TestParseMultipleStatementsAndMisc(t *testing.T) {
 	for _, input := range []string{"SHOW TABLES", "DESCRIBE users", "DESC users", "ROLLBACK"} {
 		if _, err := ParseOne(input); err != nil {
 			t.Fatalf("ParseOne(%q): %v", input, err)
+		}
+	}
+}
+
+func TestParseSavepoints(t *testing.T) {
+	cases := []struct {
+		input string
+		want  Statement
+	}{
+		{`SAVEPOINT a`, &Savepoint{Name: "a"}},
+		{`SAVEPOINT "select"`, &Savepoint{Name: "select"}},
+		{`ROLLBACK TO a`, &RollbackTo{Name: "a"}},
+		{`ROLLBACK TO SAVEPOINT a`, &RollbackTo{Name: "a"}},
+		{`ROLLBACK TRANSACTION TO SAVEPOINT a`, &RollbackTo{Name: "a"}},
+		{`ROLLBACK`, &Rollback{}},
+		{`ROLLBACK TRANSACTION`, &Rollback{}},
+		{`RELEASE a`, &Release{Name: "a"}},
+		{`RELEASE SAVEPOINT a`, &Release{Name: "a"}},
+	}
+	for _, c := range cases {
+		got, err := ParseOne(c.input)
+		if err != nil {
+			t.Errorf("ParseOne(%q): %v", c.input, err)
+			continue
+		}
+		if fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", c.want) {
+			t.Errorf("ParseOne(%q) = %#v, want %#v", c.input, got, c.want)
+		}
+	}
+
+	for _, input := range []string{
+		`SAVEPOINT`, `ROLLBACK TO`, `ROLLBACK TO SAVEPOINT`,
+		`RELEASE`, `RELEASE SAVEPOINT`, `SAVEPOINT a b`,
+	} {
+		if _, err := ParseOne(input); err == nil {
+			t.Errorf("ParseOne(%q) succeeded, want error", input)
+		}
+	}
+
+	// SAVEPOINT and RELEASE are not reserved, so existing names still parse.
+	for _, input := range []string{`SELECT * FROM savepoint`, `SELECT release FROM t`} {
+		if _, err := ParseOne(input); err != nil {
+			t.Errorf("ParseOne(%q): %v", input, err)
 		}
 	}
 }

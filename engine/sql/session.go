@@ -17,6 +17,9 @@ var (
 	// ErrTxActive is returned by BEGIN while a transaction is active, and by
 	// statements that cannot run inside one.
 	ErrTxActive = errors.New("sql: transaction already active")
+	// ErrSavepointNotFound is returned by ROLLBACK TO and RELEASE for a name
+	// that is not an active savepoint.
+	ErrSavepointNotFound = errors.New("sql: savepoint not found")
 )
 
 // Engine is a SQL database backed by the durable KV store. It is safe for
@@ -123,9 +126,18 @@ type Session struct {
 	// transaction, and not for statements outside of one.
 	mu         sync.Mutex
 	tx         *db.Tx
+	savepoints []namedSavepoint
 	closed     bool
 	concurrent bool
 	efSearch   int
+}
+
+// namedSavepoint is a SAVEPOINT of the active transaction. The slice of them in
+// a session follows the order of the transaction's savepoints; a name can occur
+// more than once.
+type namedSavepoint struct {
+	name string
+	sp   db.Savepoint
 }
 
 // NewSession returns a session of its own. Close it when it is no longer needed.
@@ -168,6 +180,7 @@ func (s *Session) shut() {
 		s.tx.Rollback()
 		s.tx = nil
 	}
+	s.savepoints = nil
 }
 
 // Interrupt stops the statement that is running, which fails with ErrInterrupted.
@@ -419,6 +432,12 @@ func (s *Session) execute(stmt Statement, b *binder) (res *Result, err error) {
 		return s.end("COMMIT", (*db.Tx).Commit)
 	case *Rollback:
 		return s.end("ROLLBACK", func(tx *db.Tx) error { tx.Rollback(); return nil })
+	case *Savepoint:
+		return s.savepoint(stmt.Name)
+	case *RollbackTo:
+		return s.rollbackTo(stmt.Name)
+	case *Release:
+		return s.release(stmt.Name)
 	case *Vacuum:
 		return s.vacuum()
 	case *Pragma:
@@ -489,6 +508,7 @@ func (s *Session) begin(mode BeginMode) (*Result, error) {
 		s.tx = nil
 		return nil, err
 	}
+	s.savepoints = nil
 	return &Result{Message: "BEGIN"}, nil
 }
 
@@ -500,10 +520,87 @@ func (s *Session) end(message string, finish func(*db.Tx) error) (*Result, error
 	}
 	tx := s.tx
 	s.tx = nil
+	s.savepoints = nil
 	if err := finish(tx); err != nil {
 		return nil, err
 	}
 	return &Result{Message: message}, nil
+}
+
+// findSavepoint returns the index of the newest savepoint with name, or -1.
+// s.mu must be held.
+func (s *Session) findSavepoint(name string) int {
+	for i := len(s.savepoints) - 1; i >= 0; i-- {
+		if s.savepoints[i].name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// savepoint starts a savepoint in the active transaction.
+func (s *Session) savepoint(name string) (*Result, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, db.ErrClosed
+	}
+	if s.tx == nil {
+		return nil, ErrNoTransaction
+	}
+	s.savepoints = append(s.savepoints, namedSavepoint{name: name, sp: s.tx.Savepoint()})
+	return &Result{Message: "SAVEPOINT"}, nil
+}
+
+// rollbackTo undoes the writes made since the newest savepoint with name and
+// ends the savepoints nested in it. The named savepoint stays active, so it can
+// be rolled back to again.
+func (s *Session) rollbackTo(name string) (*Result, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, db.ErrClosed
+	}
+	if s.tx == nil {
+		return nil, ErrNoTransaction
+	}
+	i := s.findSavepoint(name)
+	if i < 0 {
+		return nil, fmt.Errorf("%w: %q", ErrSavepointNotFound, name)
+	}
+	// The transaction ends savepoints newest first, and RollbackTo ends the one
+	// it returns to. End those above the named one, return to it, then start it
+	// again at the same point.
+	for j := len(s.savepoints) - 1; j > i; j-- {
+		s.tx.RollbackTo(s.savepoints[j].sp)
+	}
+	s.tx.RollbackTo(s.savepoints[i].sp)
+	s.savepoints[i].sp = s.tx.Savepoint()
+	s.savepoints = s.savepoints[:i+1]
+	return &Result{Message: "ROLLBACK"}, nil
+}
+
+// release ends the newest savepoint with name and the savepoints nested in it,
+// keeping their writes.
+func (s *Session) release(name string) (*Result, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, db.ErrClosed
+	}
+	if s.tx == nil {
+		return nil, ErrNoTransaction
+	}
+	i := s.findSavepoint(name)
+	if i < 0 {
+		return nil, fmt.Errorf("%w: %q", ErrSavepointNotFound, name)
+	}
+	// The transaction ends savepoints newest first.
+	for j := len(s.savepoints) - 1; j >= i; j-- {
+		s.tx.Release(s.savepoints[j].sp)
+	}
+	s.savepoints = s.savepoints[:i]
+	return &Result{Message: "RELEASE"}, nil
 }
 
 // outside returns an error if the session has a transaction. Statements that

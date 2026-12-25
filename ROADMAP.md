@@ -71,13 +71,13 @@ joins and subqueries (#21), `ADD COLUMN` (#22), `EXPLAIN ANALYZE` (#57).
 
 ## Phase 4: Concurrency
 
-- [ ] SAVEPOINT, ROLLBACK TO and RELEASE in SQL (#65) `good first issue`
 - [ ] Concurrent INSERTs into a table without a primary key conflict (#66)
 - [ ] Use one database from several processes (#67) `research`
 - [ ] Share syncs between concurrent commits on Windows (#78)
 
 Done: Snapshot readers (#23), read-only statements without the write lock (#24),
-concurrent writers with conflict detection (#25), reads that scale (#40).
+concurrent writers with conflict detection (#25), reads that scale (#40),
+savepoints in SQL (#65).
 
 ## Phase 5: Vector search
 

@@ -213,6 +213,51 @@ func TestSimpleQueries(t *testing.T) {
 	c.query(`SELECT COUNT(*) FROM t`, "T(COUNT(*):20) D(2) C(SELECT 1) Z(I)")
 }
 
+// TestSavepointsInFailedTransaction checks that ROLLBACK TO ends the failed
+// state of a transaction and that savepoint tags are reported.
+func TestSavepointsInFailedTransaction(t *testing.T) {
+	_, addr := start(t, Options{})
+	c := connect(t, addr)
+	c.query(`CREATE TABLE t (id INTEGER PRIMARY KEY)`, "C(CREATE TABLE) Z(I)")
+	c.query(`SAVEPOINT s`, "E(25P01) Z(I)")
+
+	c.query(`BEGIN; SAVEPOINT s; INSERT INTO t VALUES (1)`, "C(BEGIN) C(SAVEPOINT) C(INSERT 0 1) Z(T)")
+	c.query(`INSERT INTO t VALUES (1)`, "E(23505) Z(E)")
+	// A failed transaction accepts only ROLLBACK, ROLLBACK TO, and COMMIT.
+	c.query(`RELEASE s`, "E(25P02) Z(E)")
+	c.query(`ROLLBACK TO SAVEPOINT s`, "C(ROLLBACK) Z(T)")
+	c.query(`SELECT COUNT(*) FROM t`, "T(COUNT(*):20) D(0) C(SELECT 1) Z(T)")
+	// The savepoint is still there after ROLLBACK TO.
+	c.query(`INSERT INTO t VALUES (2)`, "C(INSERT 0 1) Z(T)")
+	c.query(`ROLLBACK TO s`, "C(ROLLBACK) Z(T)")
+	c.query(`SELECT COUNT(*) FROM t`, "T(COUNT(*):20) D(0) C(SELECT 1) Z(T)")
+	c.query(`COMMIT`, "C(COMMIT) Z(I)")
+	c.query(`SELECT COUNT(*) FROM t`, "T(COUNT(*):20) D(0) C(SELECT 1) Z(I)")
+
+	c.query(`BEGIN; INSERT INTO t VALUES (3); SAVEPOINT s; INSERT INTO t VALUES (4); RELEASE s`,
+		"C(BEGIN) C(INSERT 0 1) C(SAVEPOINT) C(INSERT 0 1) C(RELEASE) Z(T)")
+	c.query(`COMMIT`, "C(COMMIT) Z(I)")
+	c.query(`SELECT id FROM t ORDER BY id`, "T(id:20) D(3) D(4) C(SELECT 2) Z(I)")
+
+	// The extended protocol takes the same path.
+	c.query(`BEGIN; SAVEPOINT e; INSERT INTO t VALUES (5)`, "C(BEGIN) C(SAVEPOINT) C(INSERT 0 1) Z(T)")
+	c.query(`INSERT INTO t VALUES (3)`, "E(23505) Z(E)")
+	c.raw('P', message("", "ROLLBACK TO e", int16(0)))
+	c.raw('D', message([]byte("S"), ""))
+	c.raw('B', message("", "", int16(0), int16(0), int16(0)))
+	c.raw('E', message("", int32(0)))
+	c.raw('S', nil)
+	if got, want := c.until(), "1() t() n() 2() C(ROLLBACK) Z(T)"; got != want {
+		t.Errorf("ROLLBACK TO in the extended protocol\n got %s\nwant %s", got, want)
+	}
+	c.query(`SELECT id FROM t ORDER BY id`, "T(id:20) D(3) D(4) C(SELECT 2) Z(T)")
+	c.query(`COMMIT`, "C(COMMIT) Z(I)")
+
+	c.query(`BEGIN`, "C(BEGIN) Z(T)")
+	c.query(`ROLLBACK TO nope`, "E(3B001) Z(E)")
+	c.query(`ROLLBACK`, "C(ROLLBACK) Z(I)")
+}
+
 // message builds the body of a message from strings (sent with a zero byte),
 // int16 and int32 values, and raw bytes.
 func message(parts ...any) []byte {
