@@ -1709,7 +1709,19 @@ func (p *Parser) parseFuncCall(name string) (Expr, error) {
 		return nil, err
 	}
 	call := &FuncCall{Name: strings.ToUpper(name)}
+	if p.isKeyword("DISTINCT") {
+		if !isAggregateName(call.Name) {
+			return nil, p.errorf("DISTINCT requires an aggregate function")
+		}
+		call.Distinct = true
+		if err := p.next(); err != nil {
+			return nil, err
+		}
+	}
 	if p.isSymbol("*") {
+		if call.Distinct {
+			return nil, p.errorf("DISTINCT requires an expression, got *")
+		}
 		call.Star = true
 		if err := p.next(); err != nil {
 			return nil, err

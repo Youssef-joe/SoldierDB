@@ -344,7 +344,7 @@ func (b *binder) bindCall(x *FuncCall, s *scope) (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	call := &FuncCall{Name: name, Args: args, Star: x.Star}
+	call := &FuncCall{Name: name, Args: args, Star: x.Star, Distinct: x.Distinct}
 	if isAggregateName(name) {
 		if x.Star {
 			if name != "COUNT" {

@@ -754,7 +754,7 @@ func (a *aggregate) open(ctx *evalContext) error {
 					return err
 				}
 			}
-			if err := g.accs[i].add(call.Name, v); err != nil {
+			if err := g.accs[i].add(call, v); err != nil {
 				return err
 			}
 		}
@@ -799,12 +799,24 @@ type accumulator struct {
 	lo uint64
 	// best is the smallest or largest value so far.
 	best Value
+	seen map[string]bool // allocated only for DISTINCT
 }
 
-func (a *accumulator) add(name string, v Value) error {
+func (a *accumulator) add(call *FuncCall, v Value) error {
 	if v.Null {
 		return nil
 	}
+	if call.Distinct {
+		if a.seen == nil {
+			a.seen = make(map[string]bool)
+		}
+		key := v.Key()
+		if a.seen[key] {
+			return nil
+		}
+		a.seen[key] = true
+	}
+	name := call.Name
 	a.count++
 	switch name {
 	case "SUM", "AVG":
