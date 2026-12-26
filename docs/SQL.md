@@ -92,6 +92,26 @@ EXPLAIN SELECT * FROM t WHERE email = 'a@example.org';
 -- SEARCH t USING INDEX t_email_key (email = 'a@example.org') FILTER ...
 ```
 
+`EXPLAIN ANALYZE SELECT ...` runs the query and shows what each step of the plan did.
+The rows of the query are not returned.
+
+```sql
+EXPLAIN ANALYZE SELECT a.id, b.id FROM a JOIN b ON b.a_id = a.id;
+-- JOIN ON b.a_id = a.id (3 rows, 0.013 ms, 8 pages)
+--   SCAN a (4 rows, 0.003 ms, 1 page)
+--   SEARCH b USING INDEX b_a (a_id = a.id) (3 rows in 4 runs, 0.005 ms, 7 pages)
+```
+
+- The time and the pages of a step include the steps below it. In the example, the join
+  itself took 0.013 - 0.003 - 0.005 = 0.005 ms.
+- A step can run more than once: the right side of a join that is looked up for every
+  row on the left, or a subquery that is evaluated for every row. The numbers are the
+  sum of all its runs.
+- A subquery counts in the step that evaluates it. If a join uses its value to look up
+  rows, that is the step of the right table, although the plan lists it below the join.
+- A step that was not needed is marked `(not run)`.
+- Measuring takes time too, so the query is faster without it.
+
 The planner uses fixed rules. For each table it takes the first that applies:
 
 1. the primary key is given

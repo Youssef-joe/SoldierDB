@@ -157,6 +157,7 @@ func (*AddColumn) statement() {}
 // Explain is EXPLAIN.
 type Explain struct {
 	Statement Statement
+	Analyze   bool // run the statement and show what each step did
 }
 
 func (*Explain) statement() {}

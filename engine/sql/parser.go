@@ -305,11 +305,20 @@ func (p *Parser) parseStatement() (Statement, error) {
 		if p.isWord("EXPLAIN") {
 			return nil, p.errorf("EXPLAIN cannot be nested")
 		}
+		analyze := p.isWord("ANALYZE")
+		if analyze {
+			if err := p.next(); err != nil {
+				return nil, err
+			}
+			if !p.isKeyword("SELECT") {
+				return nil, p.errorf("EXPLAIN ANALYZE runs the statement and supports only SELECT")
+			}
+		}
 		stmt, err := p.parseStatement()
 		if err != nil {
 			return nil, err
 		}
-		return &Explain{Statement: stmt}, nil
+		return &Explain{Statement: stmt, Analyze: analyze}, nil
 	case p.isWord("ALTER"):
 		return p.parseAlter()
 	case p.isWord("PRAGMA"):

@@ -62,6 +62,8 @@ type binder struct {
 	// describing is set when only the shape of a statement is wanted. The
 	// parameters have no values then.
 	describing bool
+	// analyze makes the plan measure its steps, for EXPLAIN ANALYZE.
+	analyze bool
 	// types collects the types that parameters are used as.
 	types []DataType
 	// efSearch is the session's search width for HNSW indexes.

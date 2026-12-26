@@ -145,19 +145,27 @@ func (b *binder) execSelect(stmt *Select) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := plan.root.open(&evalContext{}); err != nil {
+	res := &Result{Columns: plan.columns, Types: plan.types}
+	err = plan.run(func(row []Value) {
+		res.Rows = append(res.Rows, row[:plan.width():plan.width()])
+	})
+	if err != nil {
 		return nil, err
 	}
-	res := &Result{Columns: plan.columns, Types: plan.types}
+	return res, nil
+}
+
+// run calls fn with every row of the result.
+func (p *selectPlan) run(fn func(row []Value)) error {
+	if err := p.root.open(&evalContext{}); err != nil {
+		return err
+	}
 	for {
-		row, err := plan.root.next()
-		if err != nil {
-			return nil, err
+		row, err := p.root.next()
+		if err != nil || row == nil {
+			return err
 		}
-		if row == nil {
-			return res, nil
-		}
-		res.Rows = append(res.Rows, row[:plan.width():plan.width()])
+		fn(row)
 	}
 }
 
@@ -165,9 +173,16 @@ func (b *binder) execExplain(stmt *Explain) (*Result, error) {
 	x := &explainer{}
 	switch s := stmt.Statement.(type) {
 	case *Select:
+		b.analyze = stmt.Analyze
 		plan, _, err := b.planSelect(s, nil)
 		if err != nil {
 			return nil, err
+		}
+		if stmt.Analyze && !b.describing {
+			// The rows are thrown away, only the numbers are shown.
+			if err := plan.run(func([]Value) {}); err != nil {
+				return nil, err
+			}
 		}
 		plan.root.explain(x)
 	case *Update:

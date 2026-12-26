@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Youssef-joe/SoldierDB/engine/db"
 )
@@ -390,7 +391,8 @@ func (v *vectorScan) next() ([]Value, error) {
 // right side.
 type nestedLoop struct {
 	left  operator
-	right *scan
+	right operator
+	scan  *scan // the scan behind right
 	on    []Expr
 	outer bool // LEFT JOIN
 	// repeat is set when the right side is the same for every left row. It is
@@ -438,7 +440,7 @@ func (j *nestedLoop) nextRight() ([]Value, error) {
 	if j.pos == len(j.kept) {
 		return nil, nil
 	}
-	if b := j.right.b; b.interrupt != nil && b.interrupt.Load() {
+	if b := j.scan.b; b.interrupt != nil && b.interrupt.Load() {
 		return nil, ErrInterrupted
 	}
 	j.pos++
@@ -469,12 +471,12 @@ func (j *nestedLoop) next() ([]Value, error) {
 				continue
 			}
 			row = slices.Clone(left)
-			for _, col := range j.right.table.Columns {
+			for _, col := range j.scan.table.Columns {
 				row = append(row, Value{Type: col.Type, Null: true})
 			}
 			return row, nil
 		}
-		copy(row[:j.right.offset], j.ctx.row)
+		copy(row[:j.scan.offset], j.ctx.row)
 		keep, err := matches(j.on, &evalContext{row: row, outer: j.ctx.outer})
 		if err != nil {
 			return nil, err
@@ -856,6 +858,62 @@ func (a *accumulator) result(name string) (Value, error) {
 	default:
 		return a.best, nil
 	}
+}
+
+// measured counts what the operator below it does, for EXPLAIN ANALYZE. Time and
+// pages include the operators further down, because next calls them.
+type measured struct {
+	input operator
+	tx    *db.Tx
+	runs  int // calls of open: the right side of a join and a subquery can run often
+	rows  int // of all runs together
+	pages int64
+	time  time.Duration
+}
+
+func (m *measured) open(ctx *evalContext) error {
+	m.runs++
+	start, pages := time.Now(), m.tx.PagesRead()
+	err := m.input.open(ctx)
+	m.time += time.Since(start)
+	m.pages += m.tx.PagesRead() - pages
+	return err
+}
+
+func (m *measured) next() ([]Value, error) {
+	start, pages := time.Now(), m.tx.PagesRead()
+	row, err := m.input.next()
+	m.time += time.Since(start)
+	m.pages += m.tx.PagesRead() - pages
+	if row != nil {
+		m.rows++
+	}
+	return row, err
+}
+
+// explain adds the numbers to the first line of the operator, the others belong
+// to operators and subqueries below it.
+func (m *measured) explain(x *explainer) {
+	at := len(x.lines)
+	m.input.explain(x)
+	x.lines[at] += " " + m.String()
+}
+
+func (m *measured) String() string {
+	if m.runs == 0 {
+		return "(not run)"
+	}
+	count := func(n int64, unit string) string {
+		if n == 1 {
+			return "1 " + unit
+		}
+		return fmt.Sprintf("%d %ss", n, unit)
+	}
+	rows := count(int64(m.rows), "row")
+	if m.runs > 1 {
+		rows += fmt.Sprintf(" in %d runs", m.runs)
+	}
+	return fmt.Sprintf("(%s, %.3f ms, %s)", rows, float64(m.time.Microseconds())/1000, count(m.pages, "page"))
 }
 
 // explainer collects the lines of an EXPLAIN.
