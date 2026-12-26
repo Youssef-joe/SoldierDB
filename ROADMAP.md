@@ -58,7 +58,6 @@ write-ahead log (#16), integrity check (#17), reuse of pages within a transactio
 - [ ] Read rows in index order instead of sorting (#54)
 - [ ] Hash join for equality conditions without an index (#55)
 - [ ] ANALYZE: statistics and a cost model for the planner (#56) `research`
-- [ ] EXPLAIN ANALYZE: rows and time per operator (#57) `good first issue`
 - [ ] COUNT(DISTINCT x) and other DISTINCT aggregates (#58) `good first issue`
 - [ ] INSERT ... SELECT, ON CONFLICT and RETURNING (#59)
 - [ ] ALTER TABLE: DROP COLUMN, RENAME COLUMN, RENAME TO (#60)
@@ -68,7 +67,7 @@ write-ahead log (#16), integrity check (#17), reuse of pages within a transactio
 - [ ] Return rows as they are found, and sort on disk (#64)
 
 Done: Secondary indexes (#18), seeks and ranges (#19), planner and `EXPLAIN` (#20),
-joins and subqueries (#21), `ADD COLUMN` (#22).
+joins and subqueries (#21), `ADD COLUMN` (#22), `EXPLAIN ANALYZE` (#57).
 
 ## Phase 4: Concurrency
 

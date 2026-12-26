@@ -137,7 +137,7 @@ func (b *binder) planSelect(sel *Select, parent *scope) (plan *selectPlan, reach
 
 	grouped := len(groupBy) > 0 || having != nil || slices.ContainsFunc(exprs, containsAggregate)
 
-	var input operator = &oneRow{}
+	input := b.step(&oneRow{})
 	sorted := len(keys) == 0
 	if len(s.tables) > 0 {
 		first := b.planJoins(&input, s, sel.Joins, on, where)
@@ -149,7 +149,7 @@ func (b *binder) planSelect(sel *Select, parent *scope) (plan *selectPlan, reach
 			}
 			if len(keys) == 1 && fetch >= 0 && !sel.Distinct {
 				if search := b.vectorSearch(first, exprs[keys[0].index], keys[0].desc, fetch); search != nil {
-					input = search
+					input = b.step(search)
 				}
 			}
 		}
@@ -160,23 +160,37 @@ func (b *binder) planSelect(sel *Select, parent *scope) (plan *selectPlan, reach
 		for i := range exprs {
 			exprs[i] = agg.extract(exprs[i])
 		}
-		input = agg
+		input = b.step(agg)
 		if having != nil {
-			input = &filter{input: agg, conds: conjuncts(agg.extract(having), nil)}
+			input = b.step(&filter{input: input, conds: conjuncts(agg.extract(having), nil)})
 		}
 	}
-	input = &project{input: input, exprs: exprs}
+	input = b.step(&project{input: input, exprs: exprs})
 	if sel.Distinct {
-		input = &distinct{input: input, width: outputs}
+		input = b.step(&distinct{input: input, width: outputs})
 	}
 	if !sorted {
-		input = &sorter{input: input, keys: keys, names: sel.OrderBy, fetch: fetch}
+		input = b.step(&sorter{input: input, keys: keys, names: sel.OrderBy, fetch: fetch})
 	}
 	if limit >= 0 || offset > 0 {
-		input = &limiter{input: input, limit: limit, offset: offset}
+		input = b.step(&limiter{input: input, limit: limit, offset: offset})
 	}
 	plan.root = input
 	return plan, s.reach, nil
+}
+
+// step is called with every operator of a plan. For EXPLAIN ANALYZE it wraps the
+// operator in one that measures it. Any other query runs without a wrapper.
+func (b *binder) step(op operator) operator {
+	if !b.analyze {
+		return op
+	}
+	if p, ok := op.(*project); ok {
+		// It shares the line of its input and returns the same rows, so measure the
+		// two as one. The time then covers the subqueries of the select list.
+		p.input = p.input.(*measured).input
+	}
+	return &measured{input: op, tx: b.tx}
 }
 
 // limit returns the value of a LIMIT or OFFSET, or -1 if there is none.
@@ -332,12 +346,12 @@ func (b *binder) planJoins(root *operator, s *scope, joins []Join, on []Expr, wh
 		}
 		if i == 0 {
 			first = sc
-			*root = sc
+			*root = b.step(sc)
 			continue
 		}
-		*root = &nestedLoop{left: *root, right: sc, on: rest, outer: left, repeat: sc.path.fixed()}
+		*root = b.step(&nestedLoop{left: *root, right: b.step(sc), scan: sc, on: rest, outer: left, repeat: sc.path.fixed()})
 		if left && len(conds[i]) > 0 {
-			*root = &filter{input: *root, conds: conds[i]}
+			*root = b.step(&filter{input: *root, conds: conds[i]})
 		}
 	}
 	return first
