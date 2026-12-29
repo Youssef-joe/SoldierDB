@@ -49,7 +49,7 @@ drivers and frameworks can do by themselves. `BEGIN EXCLUSIVE` waits for its tur
 instead and does not fail. See [CONCURRENCY.md](CONCURRENCY.md).
 
 As in PostgreSQL, a transaction in which a statement has failed accepts only
-`ROLLBACK`, `ROLLBACK TO`, and `COMMIT` rolls it back. `ROLLBACK TO` a savepoint
+`ROLLBACK` and `ROLLBACK TO`; `COMMIT` rolls it back. `ROLLBACK TO` a savepoint
 ends the failed state and keeps the transaction open.
 
 ## Differences from PostgreSQL

@@ -531,7 +531,7 @@ func (s *Session) end(message string, finish func(*db.Tx) error) (*Result, error
 // s.mu must be held.
 func (s *Session) findSavepoint(name string) int {
 	for i := len(s.savepoints) - 1; i >= 0; i-- {
-		if s.savepoints[i].name == name {
+		if strings.EqualFold(s.savepoints[i].name, name) {
 			return i
 		}
 	}

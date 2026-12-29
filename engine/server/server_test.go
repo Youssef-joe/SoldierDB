@@ -213,6 +213,24 @@ func TestSimpleQueries(t *testing.T) {
 	c.query(`SELECT COUNT(*) FROM t`, "T(COUNT(*):20) D(2) C(SELECT 1) Z(I)")
 }
 
+// TestSavepointNamesAreCaseInsensitive checks that ROLLBACK TO and RELEASE
+// find a savepoint whatever the case of its name, as table and column names
+// are matched.
+func TestSavepointNamesAreCaseInsensitive(t *testing.T) {
+	_, addr := start(t, Options{})
+	c := connect(t, addr)
+	c.query(`CREATE TABLE t (id INTEGER PRIMARY KEY)`, "C(CREATE TABLE) Z(I)")
+
+	c.query(`BEGIN; SAVEPOINT Abc; INSERT INTO t VALUES (1)`, "C(BEGIN) C(SAVEPOINT) C(INSERT 0 1) Z(T)")
+	c.query(`ROLLBACK TO abc`, "C(ROLLBACK) Z(T)")
+	c.query(`SELECT COUNT(*) FROM t`, "T(COUNT(*):20) D(0) C(SELECT 1) Z(T)")
+
+	c.query(`INSERT INTO t VALUES (2)`, "C(INSERT 0 1) Z(T)")
+	c.query(`RELEASE ABC`, "C(RELEASE) Z(T)")
+	c.query(`COMMIT`, "C(COMMIT) Z(I)")
+	c.query(`SELECT id FROM t ORDER BY id`, "T(id:20) D(2) C(SELECT 1) Z(I)")
+}
+
 // TestSavepointsInFailedTransaction checks that ROLLBACK TO ends the failed
 // state of a transaction and that savepoint tags are reported.
 func TestSavepointsInFailedTransaction(t *testing.T) {

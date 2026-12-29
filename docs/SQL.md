@@ -98,6 +98,7 @@ See [CONCURRENCY.md](CONCURRENCY.md).
 - `RELEASE name` ends the newest savepoint with that name and the savepoints
   nested in it, keeping their writes.
 - The same name can be used more than once; the newest one is the one found.
+- A name is matched without regard to case, as table and column names are.
 
 ## Looking inside
 

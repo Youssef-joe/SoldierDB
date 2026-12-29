@@ -11,6 +11,8 @@ may change the Go API. What to expect of files and of the C ABI is described in
   every step of the plan (#57).
 - `COUNT`, `SUM`, `AVG`, `MIN` and `MAX` accept `DISTINCT`, as in `COUNT(DISTINCT city)`
   (#58).
+- `SAVEPOINT`, `ROLLBACK TO` and `RELEASE`, with names matched without regard to
+  case (#65).
 
 ## 0.2.0
 
